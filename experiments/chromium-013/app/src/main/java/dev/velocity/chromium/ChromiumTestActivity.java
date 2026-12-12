@@ -158,8 +158,10 @@ public final class ChromiumTestActivity extends Activity {
     private View browserFooter;
     private LinearLayout toolbarActions;
     private LinearLayout addressSuggestions;
+    private ScrollView addressSuggestionsScroll;
     private final Runnable refreshAddressSuggestions = this::updateAddressSuggestions;
     private View progressLine;
+    private TabRegistry.Tab addressEditingTab;
     private PopupWindow undoPopup;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Runnable deferredTabSave = this::saveRegularTabs;
@@ -290,8 +292,9 @@ public final class ChromiumTestActivity extends Activity {
     }
 
     @Override public void onCreate(Bundle state) {
-        syntheticSmokeRequested = getIntent() != null
-            && getIntent().getBooleanExtra("cefrium_render_smoke", false);
+        android.content.ComponentName launch = getIntent() == null ? null : getIntent().getComponent();
+        syntheticSmokeRequested = launch != null
+            && StartupDiagnosticActivity.SMOKE_COMPONENT.equals(launch.getClassName());
         externalBenchmarkRequested = getResources().getBoolean(R.bool.velocity_page_benchmark)
             && getIntent() != null && PageTimingProbe.allows(
                 getIntent().getStringExtra("velocity_benchmark_url"));
@@ -371,9 +374,11 @@ public final class ChromiumTestActivity extends Activity {
 
         addressSuggestions = new LinearLayout(this);
         addressSuggestions.setOrientation(LinearLayout.VERTICAL);
-        addressSuggestions.setBackground(rounded(SURFACE, 14, BORDER));
-        addressSuggestions.setVisibility(View.GONE);
-        footer.addView(addressSuggestions, new LinearLayout.LayoutParams(-1, -2));
+        addressSuggestionsScroll = new BoundedScrollView();
+        addressSuggestionsScroll.setBackground(rounded(SURFACE, 14, BORDER));
+        addressSuggestionsScroll.setVisibility(View.GONE);
+        addressSuggestionsScroll.addView(addressSuggestions);
+        footer.addView(addressSuggestionsScroll, new LinearLayout.LayoutParams(-1, -2));
 
         LinearLayout addressRow = new LinearLayout(this);
         addressBar = addressRow;
@@ -400,13 +405,16 @@ public final class ChromiumTestActivity extends Activity {
         address.setPadding(0, 0, dp(5), 0);
         address.setBackgroundColor(Color.TRANSPARENT);
         address.setSelectAllOnFocus(true);
+        address.setSaveEnabled(false);
+        address.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         address.setImeOptions(EditorInfo.IME_ACTION_GO | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         address.setOnEditorActionListener((view, actionId, event) -> {
             if (!view.hasFocus()) return false;
             if (actionId == EditorInfo.IME_ACTION_GO ||
                 event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER) {
-                loadAddress();
+                if (event == null || event.getAction() == KeyEvent.ACTION_DOWN
+                        && event.getRepeatCount() == 0) loadAddress();
                 return true;
             }
             return false;
@@ -468,12 +476,14 @@ public final class ChromiumTestActivity extends Activity {
             addressAction.setVisibility(hasFocus ? View.VISIBLE : View.GONE);
             if (hasFocus) {
                 TabRegistry.Tab activeTab = tabRegistry.current();
+                addressEditingTab = activeTab;
                 if (activeTab != null) {
                     address.setText(activeTab.url.equals("about:blank") ? "" : activeTab.url);
                 }
                 address.selectAll();
                 locationIdentity.setImageResource(R.drawable.ic_browser_search);
             } else {
+                addressEditingTab = null;
                 clearAddressSuggestions();
                 updateNavigation();
             }
@@ -1320,7 +1330,7 @@ public final class ChromiumTestActivity extends Activity {
                 && getSharedPreferences(TAB_PREFS, MODE_PRIVATE)
                     .getBoolean("focus_new_tab", false)) {
             mainHandler.postDelayed(() -> {
-                if (!destroyed && !isFinishing()) focusAddress();
+                if (!destroyed && !isFinishing() && tabRegistry.current() == tab) focusAddress();
             }, 140L);
         }
     }
@@ -1428,8 +1438,6 @@ public final class ChromiumTestActivity extends Activity {
                         }
                     }
                     if (tabRegistry.current() == tab) {
-                        if (progressLine != null) progressLine.setVisibility(
-                            loading ? View.VISIBLE : View.INVISIBLE);
                         updateNavigation();
                     }
                 });
@@ -1450,10 +1458,7 @@ public final class ChromiumTestActivity extends Activity {
                     }
                     tab.url = url;
                     currentOriginHost.set(SiteBlockPolicy.hostOf(url));
-                    if (tabRegistry.current() == tab) {
-                        if (!address.hasFocus()) address.setText(displayAddress(url));
-                        updateHomeState();
-                    }
+                    if (tabRegistry.current() == tab) updateNavigation();
                     if (!tab.privateMode) {
                         scheduleRegularTabsSave();
                         if (!"about:blank".equals(url)) {
@@ -1530,7 +1535,7 @@ public final class ChromiumTestActivity extends Activity {
 
             @Override public boolean onCreateWindow(CefriumBrowser source,
                     CefriumBrowser popup, String url, boolean userGesture) {
-                return adoptPopupWindow(source, popup, url);
+                return userGesture && source == engine && adoptPopupWindow(source, popup, url);
             }
 
             @Override public void onCloseWindow(CefriumBrowser source,
@@ -1640,17 +1645,17 @@ public final class ChromiumTestActivity extends Activity {
         }
         if (link != null && !link.isEmpty()) {
             labels.add("リンクのURLをコピー");
-            actions.add(() -> copyContextValue("URL", link));
+            actions.add(() -> copyContextValue("URL", link, tab.privateMode));
             icons.add(R.drawable.ic_browser_copy);
         }
         if (imageUrl != null && !imageUrl.isEmpty()) {
             labels.add("画像・メディアのURLをコピー");
-            actions.add(() -> copyContextValue("URL", imageUrl));
+            actions.add(() -> copyContextValue("URL", imageUrl, tab.privateMode));
             icons.add(R.drawable.ic_browser_image);
         }
         if (selection != null && !selection.isEmpty()) {
             labels.add("選択テキストをコピー");
-            actions.add(() -> copyContextValue("テキスト", selection));
+            actions.add(() -> copyContextValue("テキスト", selection, tab.privateMode));
             icons.add(R.drawable.ic_browser_copy);
         }
         final int customActionCount = actions.size();
@@ -1739,12 +1744,18 @@ public final class ChromiumTestActivity extends Activity {
             : "バックグラウンドに追加しました", Toast.LENGTH_SHORT).show();
     }
 
-    private void copyContextValue(String label, String value) {
+    private void copyContextValue(String label, String value, boolean privateMode) {
         android.content.ClipboardManager clipboard =
             (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
         if (clipboard == null) return;
-        clipboard.setPrimaryClip(android.content.ClipData.newPlainText(label, value));
-        Toast.makeText(this, label + "をコピーしたよ", Toast.LENGTH_SHORT).show();
+        android.content.ClipData clip = android.content.ClipData.newPlainText(label, value);
+        if (privateMode) {
+            android.os.PersistableBundle extras = new android.os.PersistableBundle();
+            extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
+            clip.getDescription().setExtras(extras);
+        }
+        clipboard.setPrimaryClip(clip);
+        Toast.makeText(this, label + "をコピーしました", Toast.LENGTH_SHORT).show();
     }
 
     private void activateCurrentTab() {
@@ -1752,6 +1763,11 @@ public final class ChromiumTestActivity extends Activity {
         clearAddressSuggestions();
         TabRegistry.Tab current = tabRegistry.current();
         if (current == null) return;
+        if (current.privateMode) getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        if (address.hasFocus() && addressEditingTab != current) {
+            hideKeyboard();
+            address.clearFocus();
+        }
         CefriumBrowser oldEngine = engine;
         CefriumBrowser active = liveBrowsers.get(current.id);
         if (findBrowser != null && (findBrowser != active || current.startupHome)) closePageFind();
@@ -1779,10 +1795,14 @@ public final class ChromiumTestActivity extends Activity {
             positionActiveExternalSurface();
             updateHomeState();
             updateNavigation();
+            if (!current.privateMode) {
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            }
             trimInactiveBrowsers(current.id);
         } catch (RuntimeException | LinkageError error) {
             Log.e(TAG, "Tab engine failed to open", error);
             engine = null;
+            updateNavigation();
             title.setText("タブの起動に失敗");
             Toast.makeText(this, "このタブを開けませんでした", Toast.LENGTH_LONG).show();
         }
@@ -1904,12 +1924,7 @@ public final class ChromiumTestActivity extends Activity {
     private void copyCurrentPageUrl() {
         TabRegistry.Tab tab = tabRegistry.current();
         if (tab == null || !isPersistable(tab.url) || "about:blank".equals(tab.url)) return;
-        android.content.ClipboardManager clipboard =
-            (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-        if (clipboard != null) {
-            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("URL", tab.url));
-            Toast.makeText(this, "URLをコピーした", Toast.LENGTH_SHORT).show();
-        }
+        copyContextValue("URL", tab.url, tab.privateMode);
     }
 
     /** Share the current URL through Android without touching the Chromium Surface. */
@@ -1944,6 +1959,8 @@ public final class ChromiumTestActivity extends Activity {
         if (back == null || forward == null) return;
         TabRegistry.Tab tab = tabRegistry.current();
         boolean ready = tab != null && engine != null;
+        progressLine.setVisibility(ready && !tab.startupHome && tab.loading
+            ? View.VISIBLE : View.INVISIBLE);
         back.setEnabled(ready && !tab.startupHome && tab.canGoBack);
         forward.setEnabled(ready && !tab.startupHome && tab.canGoForward);
         if (tabsButton != null && tab != null) {
@@ -1956,6 +1973,8 @@ public final class ChromiumTestActivity extends Activity {
                 tab.privateMode ? SECONDARY : BORDER));
         }
         if (tab != null) {
+            address.setImeOptions(EditorInfo.IME_ACTION_GO | EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                | (tab.privateMode ? EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING : 0));
             updateHomeState();
             title.setText((tab.privateMode ? "非公開 · " : "") + tab.displayTitle());
             if (!address.hasFocus()) {
@@ -1972,16 +1991,8 @@ public final class ChromiumTestActivity extends Activity {
     /** The location field is readable by default, editable in full on focus. */
     private String displayAddress(String url) {
         if (url == null || url.equals("about:blank")) return "";
-        try {
-            android.net.Uri parsed = android.net.Uri.parse(url);
-            String host = parsed.getHost();
-            if (host != null && !host.isEmpty()) {
-                return host.startsWith("www.") ? host.substring(4) : host;
-            }
-        } catch (RuntimeException ignored) {
-            // Internal synthetic fixtures or partial URLs keep a safe fallback.
-        }
-        return url.length() > 80 ? url.substring(0, 80) : url;
+        String origin = NavigationPolicy.displayOrigin(url);
+        return origin == null ? "内部ページ" : origin;
     }
 
     private void loadBookmarks() {
@@ -2473,14 +2484,26 @@ public final class ChromiumTestActivity extends Activity {
             focusAddress();
             return;
         }
-        android.net.Uri parsed = android.net.Uri.parse(tab.url);
-        String host = parsed.getHost() == null ? "Webページ" : parsed.getHost();
-        boolean secure = "https".equalsIgnoreCase(parsed.getScheme());
-        new AlertDialog.Builder(this).setTitle(host)
-            .setMessage((secure ? "HTTPSで接続" : "暗号化されていない可能性がある接続")
-                + "\n\nURL: " + tab.url
-                + "\n\nサイトの許可と証明書検証はChromium側で処理されるよ。")
-            .setPositiveButton("閉じる", null).show();
+        String origin = NavigationPolicy.displayOrigin(tab.url);
+        showTabAlert(new AlertDialog.Builder(this)
+            .setTitle(origin == null ? "サイト情報" : origin)
+            .setMessage("サイトのアドレス\n" + tab.url
+                + "\n\n証明書の検証は Chromium が行います。")
+            .setPositiveButton("閉じる", null), tab.privateMode);
+    }
+
+    private void showTabAlert(AlertDialog.Builder builder, boolean privateMode) {
+        AlertDialog dialog = builder.create();
+        if (privateMode && dialog.getWindow() != null) {
+            dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        }
+        dialog.show();
+    }
+
+    private static void protectPrivateInput(EditText input) {
+        input.setImeOptions(input.getImeOptions() | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        input.setSaveEnabled(false);
+        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
     }
 
     private void goHome() {
@@ -2544,7 +2567,7 @@ public final class ChromiumTestActivity extends Activity {
     private void clearAddressSuggestions() {
         mainHandler.removeCallbacks(refreshAddressSuggestions);
         if (addressSuggestions == null) return;
-        addressSuggestions.setVisibility(View.GONE);
+        addressSuggestionsScroll.setVisibility(View.GONE);
         addressSuggestions.removeAllViews();
     }
 
@@ -2594,7 +2617,8 @@ public final class ChromiumTestActivity extends Activity {
                     }
                 });
         }
-        addressSuggestions.setVisibility(View.VISIBLE);
+        addressSuggestionsScroll.scrollTo(0, 0);
+        addressSuggestionsScroll.setVisibility(View.VISIBLE);
     }
 
     private void loadAddress() {
@@ -2646,13 +2670,14 @@ public final class ChromiumTestActivity extends Activity {
                 cap = Math.min(cap, View.MeasureSpec.getSize(heightMeasureSpec));
             }
             super.onMeasure(widthMeasureSpec,
-                View.MeasureSpec.makeMeasureSpec(Math.max(dp(96), cap), View.MeasureSpec.AT_MOST));
+                View.MeasureSpec.makeMeasureSpec(cap, View.MeasureSpec.AT_MOST));
         }
     }
 
     /** Native compact bottom sheet instead of a full-screen, unlabeled list. */
     private Dialog bottomSheet(LinearLayout panel) {
-        return bottomSheet(panel, false, null);
+        TabRegistry.Tab tab = tabRegistry.current();
+        return bottomSheet(panel, tab != null && tab.privateMode, null);
     }
 
     /**
@@ -3062,7 +3087,7 @@ public final class ChromiumTestActivity extends Activity {
         showTabOverview(privateMode ? TAB_VIEW_PRIVATE : TAB_VIEW_NORMAL, null);
     }
 
-    private Dialog fullScreenTabsDialog(LinearLayout content) {
+    private Dialog fullScreenTabsDialog(LinearLayout content, boolean privateMode) {
         Dialog screen = new Dialog(this);
         screen.requestWindowFeature(Window.FEATURE_NO_TITLE);
         content.setBackgroundColor(TAB_SWITCHER_BACKGROUND);
@@ -3070,6 +3095,7 @@ public final class ChromiumTestActivity extends Activity {
         Window window = screen.getWindow();
         if (window != null) {
             window.setBackgroundDrawable(new ColorDrawable(TAB_SWITCHER_BACKGROUND));
+            if (privateMode) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
             window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND
                 | WindowManager.LayoutParams.FLAG_FULLSCREEN);
             window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
@@ -3149,7 +3175,10 @@ public final class ChromiumTestActivity extends Activity {
         searchInput.setContentDescription("タブを検索する文字列");
         searchInput.setSelectAllOnFocus(false);
         searchInput.setInputType(InputType.TYPE_CLASS_TEXT);
-        searchInput.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        searchInput.setImeOptions(EditorInfo.IME_ACTION_SEARCH
+            | (privateMode ? EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING : 0));
+        searchInput.setSaveEnabled(false);
+        searchInput.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         searchInput.setPadding(dp(14), 0, dp(10), 0);
         searchInput.setBackground(rounded(TAB_SWITCHER_CARD, 15, Color.TRANSPARENT));
         searchInput.setVisibility(View.GONE);
@@ -3372,7 +3401,7 @@ public final class ChromiumTestActivity extends Activity {
         }
         page.addView(makeTabOverviewBottomBar(dialog, mode),
             new LinearLayout.LayoutParams(-1, dp(66)));
-        dialog[0] = fullScreenTabsDialog(page);
+        dialog[0] = fullScreenTabsDialog(page, privateMode);
         Window screenWindow = dialog[0].getWindow();
         if (screenWindow != null) {
             screenWindow.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
@@ -3609,7 +3638,8 @@ public final class ChromiumTestActivity extends Activity {
                                      int mode) {
         // The group is a *metadata* association. Removing a group never
         // closes the underlying tabs or discards page/scroll state.
-        new AlertDialog.Builder(this).setTitle(groupName)
+        boolean privateMode = mode == TAB_VIEW_PRIVATE;
+        showTabAlert(new AlertDialog.Builder(this).setTitle(groupName)
             .setItems(new String[]{"グループを開く", "名前を変更", "グループを解除"},
                 (unused, selected) -> {
                     if (selected == 0) {
@@ -3618,7 +3648,8 @@ public final class ChromiumTestActivity extends Activity {
                         EditText input = new EditText(this);
                         input.setSingleLine(true);
                         input.setText(groupName);
-                        new AlertDialog.Builder(this).setTitle("グループ名を変更")
+                        if (privateMode) protectPrivateInput(input);
+                        showTabAlert(new AlertDialog.Builder(this).setTitle("グループ名を変更")
                             .setView(input).setPositiveButton("保存", (d, which) -> {
                                 String next = input.getText().toString().trim();
                                 if (next.isEmpty()) return;
@@ -3626,7 +3657,7 @@ public final class ChromiumTestActivity extends Activity {
                                 saveRegularTabs();
                                 showTabOverview(mode, null);
                             }).setNegativeButton("キャンセル", (d, which) ->
-                                showTabOverview(mode, null)).show();
+                                showTabOverview(mode, null)), privateMode);
                     } else {
                         new AlertDialog.Builder(this).setTitle("グループを解除する？")
                             .setMessage("タブは閉じず、そのまま一覧に戻すよ。")
@@ -3640,7 +3671,7 @@ public final class ChromiumTestActivity extends Activity {
                                 showTabOverview(mode, null);
                             }).show();
                     }
-                }).setOnCancelListener(d -> showTabOverview(mode, null)).show();
+                }).setOnCancelListener(d -> showTabOverview(mode, null)), privateMode);
     }
 
     private View makeRecentTabCard(TabRegistry.Tab closed, Dialog[] dialog) {
@@ -3734,27 +3765,28 @@ public final class ChromiumTestActivity extends Activity {
                     + "/" + nameCounts.get(name) + ") · " + member.displayTitle()
                 : name);
         }
-        new AlertDialog.Builder(this).setTitle("タブのグループ分け")
+        showTabAlert(new AlertDialog.Builder(this).setTitle("タブのグループ分け")
             .setItems(choices.toArray(new String[0]), (dialog, which) -> {
                 if (which == 0) {
                     EditText name = new EditText(this);
                     name.setSingleLine(true);
                     name.setHint("グループ名");
-                    new AlertDialog.Builder(this).setTitle("新しいグループ")
+                    if (tab.privateMode) protectPrivateInput(name);
+                    showTabAlert(new AlertDialog.Builder(this).setTitle("新しいグループ")
                         .setView(name).setPositiveButton("作成", (d, w) -> {
                             String value = name.getText().toString().trim();
                             if (tabRegistry.createGroup(tab, value)) {
                                 saveRegularTabs();
                                 showTabs(tab.privateMode);
                             }
-                        }).setNegativeButton("キャンセル", null).show();
+                        }).setNegativeButton("キャンセル", null), tab.privateMode);
                 } else {
                     if (tabRegistry.assignGroup(tab, which == 1 ? null : keys.get(which - 2))) {
                         saveRegularTabs();
                         showTabs(tab.privateMode);
                     }
                 }
-            }).setNegativeButton("キャンセル", null).show();
+            }).setNegativeButton("キャンセル", null), tab.privateMode);
     }
 
     private void reopenClosedTab(ClosedTab closed) {
@@ -4573,7 +4605,7 @@ public final class ChromiumTestActivity extends Activity {
             default:
                 break;
         }
-        dialog[0] = fullScreenTabsDialog(page);
+        dialog[0] = fullScreenTabsDialog(page, false);
         // Horizontal categories must keep the currently selected tab visible.
         // Without this, Media/Advanced looked unselected on narrow phones.
         if (selectedChip[0] != null) {

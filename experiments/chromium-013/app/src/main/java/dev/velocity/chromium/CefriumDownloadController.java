@@ -296,8 +296,10 @@ final class CefriumDownloadController {
             idle(browser);
         });
         if (!activity.isFinishing() && !activity.isDestroyed()) {
+            if (privateMode && confirm.getWindow() != null) {
+                confirm.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            }
             confirm.show();
-            if (privateMode) confirm.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         }
         else {
             if (decided.compareAndSet(false, true)) callback.cancel();
@@ -482,14 +484,19 @@ final class CefriumDownloadController {
         listContent = content;
         ScrollView scroll = new ScrollView(activity);
         scroll.addView(content);
-        listDialog = new AlertDialog.Builder(activity).setTitle("ダウンロード")
-            .setView(scroll).setPositiveButton("閉じる", (d, w) -> {}).create();
-        listDialog.setOnDismissListener(d -> {
-            listDialog = null;
-            listContent = null;
+        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("ダウンロード")
+            .setView(scroll).setPositiveButton("閉じる", null).create();
+        listDialog = dialog;
+        dialog.setOnDismissListener(d -> {
+            if (listDialog == dialog) {
+                listDialog = null;
+                listContent = null;
+            }
         });
-        listDialog.show();
-        if (privateMode) listDialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        if (privateMode && dialog.getWindow() != null) {
+            dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        }
+        dialog.show();
         renderList();
     }
 

@@ -31,6 +31,8 @@ import java.util.Locale;
  * This is a probe, not a fix for a Cefrium crash.
  */
 public final class StartupDiagnosticActivity extends Activity {
+    static final String SMOKE_COMPONENT = "dev.velocity.chromium.SmokeBrowserActivity";
+
     private TextView status;
     private TextView crashStack;
     private String lastCrashText = "";
@@ -72,7 +74,7 @@ public final class StartupDiagnosticActivity extends Activity {
             try {
                 Intent browser = new Intent(this, ChromiumTestActivity.class);
                 if (getIntent() != null && getIntent().getBooleanExtra("smoke_test", false)) {
-                    browser.putExtra("cefrium_render_smoke", true);
+                    browser.setClassName(this, SMOKE_COMPONENT);
                     if ("attach".equals(getIntent().getStringExtra("startup_strategy"))) {
                         browser.putExtra("cefrium_start_strategy", "attach");
                     }
@@ -94,9 +96,8 @@ public final class StartupDiagnosticActivity extends Activity {
                 : "起動設定の解除に失敗。adb logcatを確認してください。");
         });
         column.addView(resetStartup, new LinearLayout.LayoutParams(-1, dp(55)));
-        // The shell cannot launch ChromiumTestActivity directly: it is not
-        // exported. CI starts this exported diagnostic Activity instead and
-        // asks it to launch Chromium internally, exercising the real provider.
+        // CI starts this diagnostic through ADB. The synthetic launch uses
+        // a permission-protected alias of the browser Activity.
         if (getIntent() != null && getIntent().getBooleanExtra("smoke_test", false)) {
             launch.postDelayed(launch::performClick, 300);
         }

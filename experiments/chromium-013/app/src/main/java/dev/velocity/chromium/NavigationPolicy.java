@@ -3,10 +3,28 @@ package dev.velocity.chromium;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 
 /** Only HTTP(S) is accepted via the experiment's editable address field. */
 public final class NavigationPolicy {
     private NavigationPolicy() {}
+
+    /** Show the browser origin without credentials, paths or query parameters. */
+    static String displayOrigin(String url) {
+        if (url == null) return null;
+        try {
+            URI uri = URI.create(url);
+            String scheme = uri.getScheme();
+            String host = uri.getHost();
+            if (host == null || !("https".equalsIgnoreCase(scheme)
+                    || "http".equalsIgnoreCase(scheme))) return null;
+            int port = uri.getPort();
+            return scheme.toLowerCase(Locale.ROOT) + "://" + host
+                + (port == -1 ? "" : ":" + port);
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
+    }
 
     public static String parse(String input) {
         if (input == null) return null;

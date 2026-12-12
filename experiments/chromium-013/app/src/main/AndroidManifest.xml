@@ -22,6 +22,7 @@
         <activity
             android:name=".StartupDiagnosticActivity"
             android:process=":diagnostic"
+            android:permission="android.permission.DUMP"
             android:exported="true" />
         <!-- Only our own MediaStore content URIs may be rendered. -->
         <activity android:name=".PdfPreviewActivity" android:exported="false" />
@@ -36,5 +37,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- ADB and the in-app diagnostic can request the synthetic smoke page. -->
+        <activity-alias
+            android:name=".SmokeBrowserActivity"
+            android:targetActivity=".ChromiumTestActivity"
+            android:permission="android.permission.DUMP"
+            android:exported="true" />
     </application>
 </manifest>

@@ -8,6 +8,12 @@ A = audit.ANDROID
 def manifest():
     root = ET.Element('manifest', package='dev.velocity.browser.chromium013')
     app = ET.SubElement(root, 'application')
+    for tag, name in (('activity', 'StartupDiagnosticActivity'),
+                      ('activity-alias', 'SmokeBrowserActivity')):
+        ET.SubElement(app, tag, {
+            A + 'name': 'dev.velocity.chromium.' + name,
+            A + 'permission': 'android.permission.DUMP',
+            A + 'exported': 'true'})
     for key, value in ((audit.SERVICE_PREFIX_KEY, 'com.cefrium.ChildServices$Sandboxed'),
                        (audit.SERVICE_COUNT_KEY, '40')):
         ET.SubElement(app, 'meta-data', {A + 'name': key, A + 'value': value})
@@ -22,6 +28,13 @@ def manifest():
 class PackagedManifestTest(unittest.TestCase):
     def test_renamed_pool_is_accepted(self):
         self.assertEqual([], validate(manifest())['errors'])
+
+    def test_diagnostic_components_require_dump_permission(self):
+        for tag in ('activity', 'activity-alias'):
+            with self.subTest(tag=tag):
+                root = manifest()
+                del root.find('application/' + tag).attrib[A + 'permission']
+                self.assertTrue(validate(root)['errors'])
 
     def native_manifest(self):
         root = manifest()

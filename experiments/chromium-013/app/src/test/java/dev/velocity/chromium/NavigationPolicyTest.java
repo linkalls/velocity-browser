@@ -4,6 +4,15 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class NavigationPolicyTest {
+    @Test public void displayOriginKeepsSchemeHostAndPortWithoutPageData() {
+        assertEquals("http://www.example.com:8080",
+            NavigationPolicy.displayOrigin("HTTP://user:pass@www.example.com:8080/path?q=private"));
+        assertEquals("https://[::1]:8443",
+            NavigationPolicy.displayOrigin("https://[::1]:8443/path"));
+        assertNull(NavigationPolicy.displayOrigin("data:text/html,example"));
+        assertNull(NavigationPolicy.displayOrigin("https://"));
+    }
+
     @Test public void acceptsHttpAndHttpsOnly() {
         assertEquals("https://news.yahoo.co.jp/", NavigationPolicy.parse("https://news.yahoo.co.jp/"));
         assertEquals("https://example.com/", NavigationPolicy.parse("example.com/"));

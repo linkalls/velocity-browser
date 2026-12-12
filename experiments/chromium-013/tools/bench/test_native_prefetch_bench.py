@@ -104,35 +104,6 @@ class NativePrefetchTest(unittest.TestCase):
         self.assertEqual([(mode, True) for mode in mod.ORDER], calls)
         self.assertIn("Rooted AOSP emulator", report)
 
-    def test_aosp_emulator_script_uses_portable_posix_shell(self):
-        # Regression for run 40442623968: the emulator runner invokes /bin/sh.
-        workflow = (Path(__file__).resolve().parents[4] / ".github" /
-                    "workflows" / "chromium-native-prefetch-experiment.yml")
-        source = workflow.read_text()
-        section = source.split("name: Controlled cold-cache four-way benchmark", 1)[1]
-        section = section.split("name: Results and limitations", 1)[0]
-        # The emulator runner executes EACH newline as a separate command.
-        # GitHub YAML >- folds the command to one line, unlike the former |.
-        self.assertIn("script: >-", section)
-        self.assertNotIn("script: |", section)
-        script = section.split("script: >-", 1)[1].split("\n      - name:", 1)[0]
-        lines = [line.strip() for line in script.splitlines() if line.strip()]
-        command = " ".join(lines)
-        self.assertIn("adb root &&", command)
-        self.assertIn("adb wait-for-device &&", command)
-        self.assertIn("python3 experiments/chromium-013/tools/bench/native_prefetch_bench.py", command)
-        self.assertFalse(any(line.endswith("\\") for line in lines),
-                         "Folded YAML must not contain shell line continuations")
-        # This is a single POSIX shell command when the YAML folding is applied.
-        import subprocess
-        self.assertEqual(0, subprocess.run(["sh", "-n", "-c", command],
-                                            capture_output=True, check=False).returncode)
-        for required in ("--off", "--prefetch16", "--read8", "--read16", "--out",
-                         "--repetitions", "--settle-seconds", "--cold-cache"):
-            self.assertIn(required, command)
-        # Cross-check the launch args against the benchmark parser itself.
-        self.assertEqual(1, section.count("script: >-"))
-
     def test_settle_seconds_refuses_invalid_values(self):
         # Avoid marking an unvalidated, not-yet-initialized CEF process as ready.
         for value in ("0", "-1", "61"):

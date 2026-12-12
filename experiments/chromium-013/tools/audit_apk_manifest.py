@@ -32,6 +32,15 @@ def validate(manifest):
     native_names = {'com.cefrium.ChildServices$NativeSandboxed0',
                     'com.cefrium.ChildServices$NativeSandboxed1'}
     app = manifest.find('application')
+    if app is not None:
+        for tag, name in (('activity', 'StartupDiagnosticActivity'),
+                          ('activity-alias', 'SmokeBrowserActivity')):
+            component = next((element for element in app.findall(tag)
+                              if element.get(audit.ANDROID + 'name') ==
+                              'dev.velocity.chromium.' + name), None)
+            if component is None or component.get(audit.ANDROID + 'permission') != (
+                    'android.permission.DUMP'):
+                errors.append('Diagnostic entry point requires android.permission.DUMP: ' + name)
     meta = ({m.get(audit.ANDROID + 'name'): m.get(audit.ANDROID + 'value')
              for m in app.findall('meta-data')} if app is not None else {})
     native_mode = meta.get('com.cefrium.JAVALESS_RENDERERS') == 'true'
