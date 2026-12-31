@@ -49,25 +49,38 @@ public final class StartupDiagnosticActivity extends Activity {
         return view;
     }
 
+    private Button styledButton(String label, boolean primary) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setTextSize(14);
+        button.setTextColor(primary ? Color.rgb(22, 23, 28) : Color.rgb(245, 246, 249));
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(primary ? Color.rgb(126, 169, 244) : Color.rgb(48, 51, 59));
+        bg.setCornerRadius(dp(14));
+        button.setBackground(new android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(primary ? 0x33000000 : 0x26FFFFFF), bg, null));
+        return button;
+    }
+
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
-        getWindow().setStatusBarColor(Color.rgb(24, 27, 34));
-        getWindow().setNavigationBarColor(Color.rgb(24, 27, 34));
+        getWindow().setStatusBarColor(Color.rgb(22, 23, 28));
+        getWindow().setNavigationBarColor(Color.rgb(22, 23, 28));
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
-        scroll.setBackgroundColor(Color.rgb(24, 27, 34));
+        scroll.setFitsSystemWindows(true);
+        scroll.setBackgroundColor(Color.rgb(22, 23, 28));
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
-        column.setPadding(dp(20), dp(22), dp(20), dp(20));
+        column.setPadding(dp(20), dp(22), dp(20), dp(24));
         scroll.addView(column);
         setContentView(scroll);
 
         text(column, "Velocity Chromium — 起動診断", 21);
         text(column, "この画面は Chromium を初期化しない別プロセスで動きます。"
             + " 下のボタンで本体を起動し、すぐに落ちるか確かめられます。", 14);
-        Button launch = new Button(this);
-        launch.setText("Chromiumエンジンを起動");
-        launch.setAllCaps(false);
+        Button launch = styledButton("Chromiumエンジンを起動", true);
         launch.setOnClickListener(view -> {
             try {
                 Intent browser = new Intent(this, ChromiumTestActivity.class);
@@ -82,18 +95,21 @@ public final class StartupDiagnosticActivity extends Activity {
                 status.setText("起動Intent失敗: " + exception.getClass().getSimpleName());
             }
         });
-        column.addView(launch, new LinearLayout.LayoutParams(-1, dp(55)));
-        Button resetStartup = new Button(this);
-        resetStartup.setText("高速起動の実験モードを解除");
-        resetStartup.setAllCaps(false);
+        LinearLayout.LayoutParams launchLp = new LinearLayout.LayoutParams(-1, dp(50));
+        launchLp.topMargin = dp(6);
+        launchLp.bottomMargin = dp(10);
+        column.addView(launch, launchLp);
+        Button resetStartup = styledButton("高速起動の実験モードを解除", false);
         resetStartup.setOnClickListener(view -> {
             boolean resetSucceeded = getSharedPreferences(StartupModePolicy.PREFS, MODE_PRIVATE)
                 .edit().putBoolean(StartupModePolicy.KEY_FAST_ATTACH, false).commit();
             status.setText(resetSucceeded
                 ? "高速起動を解除しました。ブラウザ本体を再起動してください。"
-                : "起動設定の解除に失敗。adb logcatを確認してください。");
+                : "起動設定の解除に失敗しました。adb logcatを確認してください。");
         });
-        column.addView(resetStartup, new LinearLayout.LayoutParams(-1, dp(55)));
+        LinearLayout.LayoutParams resetLp = new LinearLayout.LayoutParams(-1, dp(50));
+        resetLp.bottomMargin = dp(10);
+        column.addView(resetStartup, resetLp);
         // The shell cannot launch ChromiumTestActivity directly: it is not
         // exported. CI starts this exported diagnostic Activity instead and
         // asks it to launch Chromium internally, exercising the real provider.
@@ -101,17 +117,15 @@ public final class StartupDiagnosticActivity extends Activity {
             launch.postDelayed(launch::performClick, 300);
         }
         status = text(column, "直近のプロセス終了記録: 取得中", 14);
-        Button refresh = new Button(this);
-        refresh.setAllCaps(false);
-        refresh.setText("クラッシュ情報を更新");
+        Button refresh = styledButton("クラッシュ情報を更新", false);
         refresh.setOnClickListener(v -> { refreshCrashInfo(); refreshJavaCrash(); });
-        column.addView(refresh, new LinearLayout.LayoutParams(-1, dp(55)));
-        Button copy = new Button(this);
-        copy.setAllCaps(false);
-        copy.setText("Javaクラッシュの詳細をコピー");
+        LinearLayout.LayoutParams refreshLp = new LinearLayout.LayoutParams(-1, dp(50));
+        refreshLp.bottomMargin = dp(10);
+        column.addView(refresh, refreshLp);
+        Button copy = styledButton("Javaクラッシュの詳細をコピー", false);
         copy.setOnClickListener(v -> {
             if (lastCrashText.isEmpty()) {
-                status.setText("Java例外の保存記録なし。PCのadb logcatを確認してください。");
+                status.setText("Java例外の保存記録はありません。PCのadb logcatを確認してください。");
                 return;
             }
             ClipboardManager clipboard =
@@ -121,12 +135,14 @@ public final class StartupDiagnosticActivity extends Activity {
                 status.setText("スタックトレースをコピーしました。共有前に個人情報がないか確認してください。");
             }
         });
-        column.addView(copy, new LinearLayout.LayoutParams(-1, dp(55)));
+        LinearLayout.LayoutParams copyLp = new LinearLayout.LayoutParams(-1, dp(50));
+        copyLp.bottomMargin = dp(10);
+        column.addView(copy, copyLp);
         crashStack = text(column, "Java例外の記録: 未取得", 12);
         crashStack.setTextIsSelectable(true);
         text(column, "Native CrashやContentProvider初期化失敗はこの画面で"
             + "直接修復できません。詳細なスタックトレースにはadb logcatが必要です。"
-            + " このAPKはデバッグ専用。重要なアカウントへのログインは避けてください。", 13);
+            + " このAPKはデバッグ専用です。重要なアカウントへのログインは避けてください。", 13);
         refreshCrashInfo();
     }
 

@@ -108,7 +108,7 @@ public final class PdfPreviewActivity extends Activity {
         root.addView(bar, new LinearLayout.LayoutParams(-1, dp(64)));
 
         TextView back = control("閉じる", "PDFプレビューを閉じる", this::finish);
-        bar.addView(back, new LinearLayout.LayoutParams(dp(72), dp(48)));
+        bar.addView(back, new LinearLayout.LayoutParams(dp(64), dp(48)));
         pageLabel = new TextView(this);
         pageLabel.setText("PDF");
         pageLabel.setTextSize(15);
@@ -120,7 +120,7 @@ public final class PdfPreviewActivity extends Activity {
         bar.addView(pageLabel, new LinearLayout.LayoutParams(0, -1, 1));
 
         TextView share = control("共有", "PDFファイルを共有", () -> shareDocument(source));
-        bar.addView(share, new LinearLayout.LayoutParams(dp(58), dp(48)));
+        bar.addView(share, new LinearLayout.LayoutParams(dp(56), dp(48)));
 
         previous = control("‹", "前のPDFページへ", () -> showPage(selectedPage - 1));
         next = control("›", "次のPDFページへ", () -> showPage(selectedPage + 1));
@@ -183,7 +183,7 @@ public final class PdfPreviewActivity extends Activity {
             share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             startActivity(Intent.createChooser(share, "PDFを共有"));
         } catch (Exception err) {
-            Toast.makeText(this, "共有できるアプリが見つからなかった", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "共有できるアプリが見つかりませんでした", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -209,8 +209,8 @@ public final class PdfPreviewActivity extends Activity {
             } catch (Exception error) {
                 runOnUiThread(() -> {
                     if (destroyed) return;
-                    status.setText("このPDFは表示できないよ。破損・暗号化・非対応形式の可能性がある。");
-                    pageLabel.setText("PDFを開けない");
+                    status.setText("このPDFは表示できません。破損・暗号化・非対応形式の可能性があります。");
+                    pageLabel.setText("PDFを開けません");
                 });
             }
         });
@@ -253,10 +253,10 @@ public final class PdfPreviewActivity extends Activity {
                     return;
                 }
                 if (rendered == null) {
-                    status.setText("このページを描画できなかった");
+                    status.setText("このページを描画できませんでした");
                 } else {
                     pageView.setPage(rendered);
-                    status.setText("2本指で拡大・縮小できるよ");
+                    status.setText("2本指またはダブルタップで拡大・縮小できます");
                 }
             });
         });
@@ -274,10 +274,12 @@ public final class PdfPreviewActivity extends Activity {
         super.onDestroy();
     }
 
-    /** Fit-page on arrival; matrix pinch zoom and one-finger pan, no giant scroll bitmap. */
+    /** Fit-page on arrival; matrix pinch zoom, double-tap zoom, and bounded one-finger pan. */
     private static final class ZoomablePage extends ImageView {
         private final Matrix transform = new Matrix();
+        private final float[] values = new float[9];
         private final ScaleGestureDetector pinch;
+        private final android.view.GestureDetector doubleTap;
         private Bitmap current;
         private float scale = 1f;
         private float lastX;
@@ -296,7 +298,26 @@ public final class PdfPreviewActivity extends Activity {
                         scale = next;
                         transform.postScale(factor, factor,
                             detector.getFocusX(), detector.getFocusY());
+                        clampBounds();
                         setImageMatrix(transform);
+                        return true;
+                    }
+                });
+            doubleTap = new android.view.GestureDetector(context,
+                new android.view.GestureDetector.SimpleOnGestureListener() {
+                    @Override public boolean onDoubleTap(MotionEvent event) {
+                        if (current == null) return false;
+                        if (scale > 1.05f) {
+                            scale = 1f;
+                            fit();
+                        } else {
+                            float target = 2.2f;
+                            float factor = target / scale;
+                            scale = target;
+                            transform.postScale(factor, factor, event.getX(), event.getY());
+                            clampBounds();
+                            setImageMatrix(transform);
+                        }
                         return true;
                     }
                 });
@@ -322,18 +343,46 @@ public final class PdfPreviewActivity extends Activity {
             setImageMatrix(transform);
         }
 
+        private void clampBounds() {
+            if (current == null || getWidth() <= 0 || getHeight() <= 0) return;
+            transform.getValues(values);
+            float contentW = current.getWidth() * values[Matrix.MSCALE_X];
+            float contentH = current.getHeight() * values[Matrix.MSCALE_Y];
+            float tx = values[Matrix.MTRANS_X];
+            float ty = values[Matrix.MTRANS_Y];
+            float dx = 0f;
+            float dy = 0f;
+            if (contentW <= getWidth()) {
+                dx = (getWidth() - contentW) / 2f - tx;
+            } else if (tx > 0f) {
+                dx = -tx;
+            } else if (tx + contentW < getWidth()) {
+                dx = getWidth() - (tx + contentW);
+            }
+            if (contentH <= getHeight()) {
+                dy = (getHeight() - contentH) / 2f - ty;
+            } else if (ty > 0f) {
+                dy = -ty;
+            } else if (ty + contentH < getHeight()) {
+                dy = getHeight() - (ty + contentH);
+            }
+            if (dx != 0f || dy != 0f) transform.postTranslate(dx, dy);
+        }
+
         @Override public boolean onTouchEvent(MotionEvent event) {
             if (current == null) return false;
+            doubleTap.onTouchEvent(event);
             pinch.onTouchEvent(event);
             if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
                 lastX = event.getX(); lastY = event.getY();
                 return true;
             }
             if (event.getActionMasked() == MotionEvent.ACTION_MOVE
-                    && event.getPointerCount() == 1 && scale > 1f) {
+                    && event.getPointerCount() == 1 && !pinch.isInProgress() && scale > 1f) {
                 float dx = event.getX() - lastX;
                 float dy = event.getY() - lastY;
                 transform.postTranslate(dx, dy);
+                clampBounds();
                 setImageMatrix(transform);
             }
             lastX = event.getX(); lastY = event.getY();

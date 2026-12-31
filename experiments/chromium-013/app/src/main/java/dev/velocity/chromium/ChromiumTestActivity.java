@@ -56,6 +56,7 @@ import android.widget.HorizontalScrollView;
 import android.widget.Switch;
 import android.widget.PopupWindow;
 import android.widget.GridLayout;
+import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
@@ -155,9 +156,10 @@ public final class ChromiumTestActivity extends Activity {
     private CefriumBrowser findBrowser;
     private String issuedFindQuery = "";
     private final Runnable runPageFind = () -> runPageFind(true, false);
-    private View browserFooter;
+    private LinearLayout browserFooter;
     private LinearLayout toolbarActions;
     private LinearLayout addressSuggestions;
+    private ScrollView addressSuggestionsScroll;
     private final Runnable refreshAddressSuggestions = this::updateAddressSuggestions;
     private View progressLine;
     private PopupWindow undoPopup;
@@ -179,14 +181,17 @@ public final class ChromiumTestActivity extends Activity {
     private volatile Set<String> normalSiteExemptions = Collections.emptySet();
     private volatile Set<String> privateSiteExemptions = Collections.emptySet();
     private NetworkRules networkRules = NetworkRules.parse("");
-    private Button tabsButton;
+    private FrameLayout tabsButton;
+    private TextView tabsBadge;
     private EditText address;
     private LinearLayout addressBar;
     private TextView title;
-    private Button back;
-    private Button forward;
+    private ImageButton back;
+    private ImageButton forward;
     private ImageView locationIdentity;
-    private Button addressAction;
+    private ImageButton addressClear;
+    private ImageButton addressAction;
+    private ImageButton pageRefreshAction;
     private boolean destroyed;
     private static final String TAG = "VelocityCefStartup";
     private boolean syntheticSmokeRequested;
@@ -204,15 +209,34 @@ public final class ChromiumTestActivity extends Activity {
     private static final int PRIMARY = Color.rgb(245, 246, 249);
     private static final int SECONDARY = Color.rgb(170, 175, 185);
     private static final int ACCENT = Color.rgb(126, 169, 244);
+    private static final int PRIVATE_ACCENT = Color.rgb(183, 156, 255);
+    private static final int PRIVATE_SURFACE = Color.rgb(43, 39, 56);
 
     private int dp(int v) {
         return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
     }
 
+    private int dpF(float v) {
+        return Math.max(1, Math.round(v * getResources().getDisplayMetrics().density));
+    }
+
     private GradientDrawable rounded(int fill, int radius, int stroke) {
+        return roundedStroke(fill, radius, stroke, dp(1));
+    }
+
+    private GradientDrawable roundedStroke(int fill, int radius, int stroke, int strokeWidthPx) {
         GradientDrawable background = new GradientDrawable();
         background.setColor(fill);
         background.setCornerRadius(dp(radius));
+        if (stroke != Color.TRANSPARENT) background.setStroke(strokeWidthPx, stroke);
+        return background;
+    }
+
+    private GradientDrawable roundedTop(int fill, int radius, int stroke) {
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(fill);
+        float r = dp(radius);
+        background.setCornerRadii(new float[]{r, r, r, r, 0f, 0f, 0f, 0f});
         if (stroke != Color.TRANSPARENT) background.setStroke(dp(1), stroke);
         return background;
     }
@@ -225,8 +249,9 @@ public final class ChromiumTestActivity extends Activity {
         b.setMinimumHeight(0);
         b.setMinWidth(0);
         b.setMinimumWidth(0);
-        b.setPadding(0, 0, 0, 0);
-        b.setTextSize(21);
+        b.setPadding(dp(10), 0, dp(10), 0);
+        b.setTextSize(14);
+        b.setGravity(Gravity.CENTER);
         b.setContentDescription(hint);
         b.setTextColor(PRIMARY);
         b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x25FFFFFF),
@@ -235,15 +260,24 @@ public final class ChromiumTestActivity extends Activity {
         return b;
     }
 
-    /** A consistent icon-first toolbar: monochrome 24dp vector artwork. */
-    private Button iconButton(int icon, String hint, Runnable action) {
-        Button button = makeButton("", hint, action);
-        android.graphics.drawable.Drawable drawable = getDrawable(icon);
-        if (drawable != null) {
-            drawable.setBounds(0, 0, dp(23), dp(23));
-            button.setCompoundDrawables(null, drawable, null, null);
-        }
-        button.setGravity(Gravity.CENTER);
+    /** A consistent icon-first control: monochrome 24dp vector artwork centered inside >=48dp bounds. */
+    private ImageButton iconButton(int icon, String hint, Runnable action) {
+        return iconButton(icon, PRIMARY, 13, hint, action);
+    }
+
+    private ImageButton iconButton(int icon, int tint, int padDp, String hint, Runnable action) {
+        ImageButton button = new ImageButton(this);
+        button.setImageResource(icon);
+        button.setColorFilter(tint);
+        button.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        int pad = dp(padDp);
+        button.setPadding(pad, pad, pad, pad);
+        button.setMinimumWidth(dp(BrowserUiLayout.MIN_TOUCH_TARGET_DP));
+        button.setMinimumHeight(dp(BrowserUiLayout.MIN_TOUCH_TARGET_DP));
+        button.setContentDescription(hint);
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x25FFFFFF),
+            rounded(Color.TRANSPARENT, 14, Color.TRANSPARENT), null));
+        button.setOnClickListener(v -> action.run());
         return button;
     }
 
@@ -251,6 +285,7 @@ public final class ChromiumTestActivity extends Activity {
         ImageView icon = new ImageView(this);
         icon.setImageResource(resource);
         icon.setColorFilter(color);
+        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
         icon.setPadding(dp(8), dp(8), dp(8), dp(8));
         return icon;
     }
@@ -333,10 +368,11 @@ public final class ChromiumTestActivity extends Activity {
         // top bar wasted viewport height and added no useful browser control.
         LinearLayout header = new LinearLayout(this);
         header.setVisibility(View.GONE);
+        header.setBackgroundColor(SURFACE);
         title = text("Velocity · Cefrium", 13, SECONDARY, false);
         title.setVisibility(View.GONE);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(8), 0, dp(4), 0);
+        header.setPadding(dp(8), dp(4), dp(4), dp(4));
         header.addView(title);
         buildPageFindBar(header);
         root.addView(header, new LinearLayout.LayoutParams(-1, -2));
@@ -358,7 +394,7 @@ public final class ChromiumTestActivity extends Activity {
         browserRoot.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) ->
             positionActiveExternalSurface());
         footer.setOrientation(LinearLayout.VERTICAL);
-        footer.setPadding(dp(10), dp(5), dp(10), dp(5));
+        footer.setPadding(dp(10), dp(4), dp(10), dp(4));
         footer.setBackgroundColor(CANVAS);
         root.addView(footer, new LinearLayout.LayoutParams(-1, -2));
 
@@ -366,25 +402,44 @@ public final class ChromiumTestActivity extends Activity {
         progressLine.setBackground(rounded(ACCENT, 2, Color.TRANSPARENT));
         progressLine.setVisibility(View.INVISIBLE);
         LinearLayout.LayoutParams progressLp = new LinearLayout.LayoutParams(-1, dp(2));
-        progressLp.setMargins(dp(9), 0, dp(9), dp(5));
+        progressLp.setMargins(dp(8), 0, dp(8), dp(4));
         footer.addView(progressLine, progressLp);
 
+        addressSuggestionsScroll = new ScrollView(this) {
+            @Override protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                int max = dp(216);
+                if (View.MeasureSpec.getMode(heightMeasureSpec) != View.MeasureSpec.UNSPECIFIED) {
+                    max = Math.min(max, View.MeasureSpec.getSize(heightMeasureSpec));
+                }
+                super.onMeasure(widthMeasureSpec,
+                    View.MeasureSpec.makeMeasureSpec(max, View.MeasureSpec.AT_MOST));
+            }
+        };
+        addressSuggestionsScroll.setVerticalScrollBarEnabled(false);
+        addressSuggestionsScroll.setBackground(rounded(SURFACE, 14, BORDER));
+        addressSuggestionsScroll.setVisibility(View.GONE);
         addressSuggestions = new LinearLayout(this);
         addressSuggestions.setOrientation(LinearLayout.VERTICAL);
-        addressSuggestions.setBackground(rounded(SURFACE, 14, BORDER));
-        addressSuggestions.setVisibility(View.GONE);
-        footer.addView(addressSuggestions, new LinearLayout.LayoutParams(-1, -2));
+        addressSuggestions.setPadding(dp(4), dp(4), dp(4), dp(4));
+        addressSuggestionsScroll.addView(addressSuggestions,
+            new ScrollView.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams suggestionsLp = new LinearLayout.LayoutParams(-1, -2);
+        suggestionsLp.bottomMargin = dp(6);
+        footer.addView(addressSuggestionsScroll, suggestionsLp);
 
         LinearLayout addressRow = new LinearLayout(this);
         addressBar = addressRow;
         addressRow.setOrientation(LinearLayout.HORIZONTAL);
         addressRow.setGravity(Gravity.CENTER_VERTICAL);
-        addressRow.setPadding(dp(12), 0, dp(5), 0);
-        addressRow.setBackground(rounded(SURFACE, 17, BORDER));
-        LinearLayout.LayoutParams addressLp = new LinearLayout.LayoutParams(-1, dp(51));
+        addressRow.setPadding(dp(4), 0, dp(4), 0);
+        addressRow.setBackground(rounded(SURFACE, 24, BORDER));
+        LinearLayout.LayoutParams addressLp = new LinearLayout.LayoutParams(-1, dp(50));
         footer.addView(addressRow, addressLp);
 
         locationIdentity = iconView(R.drawable.ic_browser_search, SECONDARY);
+        locationIdentity.setPadding(dp(14), dp(14), dp(14), dp(14));
+        locationIdentity.setBackground(new RippleDrawable(ColorStateList.valueOf(0x25FFFFFF),
+            rounded(Color.TRANSPARENT, 20, Color.TRANSPARENT), null));
         locationIdentity.setContentDescription("サイト情報");
         locationIdentity.setOnClickListener(v -> showCurrentSiteInfo());
         addressRow.addView(locationIdentity,
@@ -393,11 +448,12 @@ public final class ChromiumTestActivity extends Activity {
 
         address = new EditText(this);
         address.setSingleLine(true);
+        address.setGravity(Gravity.CENTER_VERTICAL);
         address.setTextColor(PRIMARY);
         address.setHintTextColor(SECONDARY);
-        address.setHint("検索またはアドレスを入力");
+        address.setHint("検索またはURLを入力");
         address.setTextSize(14);
-        address.setPadding(0, 0, dp(5), 0);
+        address.setPadding(dp(2), 0, dp(4), 0);
         address.setBackgroundColor(Color.TRANSPARENT);
         address.setSelectAllOnFocus(true);
         address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
@@ -413,17 +469,39 @@ public final class ChromiumTestActivity extends Activity {
         });
         addressRow.addView(address, new LinearLayout.LayoutParams(0, dp(48), 1f));
 
-        addressAction = iconButton(R.drawable.ic_browser_forward,
+        addressClear = iconButton(R.drawable.ic_browser_close, SECONDARY, 15,
+            "入力をクリア", () -> {
+                address.setText("");
+                address.requestFocus();
+            });
+        addressClear.setVisibility(View.GONE);
+        addressRow.addView(addressClear,
+            new LinearLayout.LayoutParams(dp(BrowserUiLayout.MIN_TOUCH_TARGET_DP),
+                dp(BrowserUiLayout.MIN_TOUCH_TARGET_DP)));
+
+        addressAction = iconButton(R.drawable.ic_browser_forward, ACCENT, 13,
             "検索・ページを開く", this::loadAddress);
         addressAction.setVisibility(View.GONE);
         addressRow.addView(addressAction,
             new LinearLayout.LayoutParams(dp(BrowserUiLayout.MIN_TOUCH_TARGET_DP),
                 dp(BrowserUiLayout.MIN_TOUCH_TARGET_DP)));
 
+        pageRefreshAction = iconButton(R.drawable.ic_browser_refresh, SECONDARY, 14,
+            "ページを再読み込み", () -> {
+                TabRegistry.Tab currentTab = tabRegistry.current();
+                if (engine == null || currentTab == null || currentTab.startupHome) return;
+                if (currentTab.loading) engine.stopLoading();
+                else engine.reload();
+            });
+        pageRefreshAction.setVisibility(View.GONE);
+        addressRow.addView(pageRefreshAction,
+            new LinearLayout.LayoutParams(dp(BrowserUiLayout.MIN_TOUCH_TARGET_DP),
+                dp(BrowserUiLayout.MIN_TOUCH_TARGET_DP)));
+
         toolbarActions = new LinearLayout(this);
         toolbarActions.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams toolbarLp = new LinearLayout.LayoutParams(-1, dp(49));
-        toolbarLp.topMargin = dp(4);
+        LinearLayout.LayoutParams toolbarLp = new LinearLayout.LayoutParams(-1, dp(48));
+        toolbarLp.topMargin = dp(2);
         footer.addView(toolbarActions, toolbarLp);
 
         back = iconButton(R.drawable.ic_browser_back, "前のページへ戻る", () -> {
@@ -432,22 +510,41 @@ public final class ChromiumTestActivity extends Activity {
         forward = iconButton(R.drawable.ic_browser_forward, "次のページへ進む", () -> {
             if (engine != null && !tabRegistry.isStartupHomeCurrent()) engine.goForward();
         });
-        Button home = iconButton(R.drawable.ic_browser_home,
+        ImageButton home = iconButton(R.drawable.ic_browser_home,
             "ホームを表示", this::goHome);
-        tabsButton = iconButton(R.drawable.ic_browser_tabs, "タブ一覧", this::showTabs);
-        tabsButton.setTextSize(13);
-        tabsButton.setBackground(rounded(SURFACE, 12, BORDER));
-        tabsButton.setOnLongClickListener(v -> {
+
+        FrameLayout tabCounterBtn = new FrameLayout(this);
+        tabsButton = tabCounterBtn;
+        tabCounterBtn.setClickable(true);
+        tabCounterBtn.setFocusable(true);
+        tabCounterBtn.setMinimumWidth(dp(BrowserUiLayout.MIN_TOUCH_TARGET_DP));
+        tabCounterBtn.setMinimumHeight(dp(BrowserUiLayout.MIN_TOUCH_TARGET_DP));
+        tabCounterBtn.setContentDescription("通常タブ一覧");
+        tabCounterBtn.setBackground(new RippleDrawable(ColorStateList.valueOf(0x25FFFFFF),
+            rounded(Color.TRANSPARENT, 14, Color.TRANSPARENT), null));
+        tabsBadge = new TextView(this);
+        tabsBadge.setText("1");
+        tabsBadge.setTextSize(12);
+        tabsBadge.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        tabsBadge.setTextColor(PRIMARY);
+        tabsBadge.setGravity(Gravity.CENTER);
+        tabsBadge.setIncludeFontPadding(false);
+        tabsBadge.setBackground(roundedStroke(Color.TRANSPARENT, 6, PRIMARY, dpF(1.8f)));
+        tabCounterBtn.addView(tabsBadge,
+            new FrameLayout.LayoutParams(dp(23), dp(23), Gravity.CENTER));
+        tabCounterBtn.setOnClickListener(v -> showTabs());
+        tabCounterBtn.setOnLongClickListener(v -> {
             new AlertDialog.Builder(this).setItems(new String[]{
                 "新しい通常タブ", "新しい非公開タブ"}, (d, index) ->
                 createTab("about:blank", index == 1)).show();
             return true;
         });
-        Button menu = iconButton(R.drawable.ic_browser_menu, "ブラウザメニュー", this::showMenu);
+
+        ImageButton menu = iconButton(R.drawable.ic_browser_menu, "ブラウザメニュー", this::showMenu);
         toolbarActions.addView(back, new LinearLayout.LayoutParams(0, dp(48), 1));
         toolbarActions.addView(forward, new LinearLayout.LayoutParams(0, dp(48), 1));
         toolbarActions.addView(home, new LinearLayout.LayoutParams(0, dp(48), 1));
-        toolbarActions.addView(tabsButton, new LinearLayout.LayoutParams(0, dp(48), 1.25f));
+        toolbarActions.addView(tabsButton, new LinearLayout.LayoutParams(0, dp(48), 1));
         toolbarActions.addView(menu, new LinearLayout.LayoutParams(0, dp(48), 1));
 
         address.addTextChangedListener(new TextWatcher() {
@@ -456,6 +553,10 @@ public final class ChromiumTestActivity extends Activity {
             @Override public void onTextChanged(CharSequence s, int start, int before,
                     int count) {}
             @Override public void afterTextChanged(Editable s) {
+                if (addressClear != null) {
+                    addressClear.setVisibility(address.hasFocus() && s != null && s.length() > 0
+                        ? View.VISIBLE : View.GONE);
+                }
                 mainHandler.removeCallbacks(refreshAddressSuggestions);
                 if (address.hasFocus()) mainHandler.postDelayed(refreshAddressSuggestions, 100);
             }
@@ -466,14 +567,22 @@ public final class ChromiumTestActivity extends Activity {
         address.setOnFocusChangeListener((v, hasFocus) -> {
             toolbarActions.setVisibility(hasFocus ? View.GONE : View.VISIBLE);
             addressAction.setVisibility(hasFocus ? View.VISIBLE : View.GONE);
+            if (pageRefreshAction != null && hasFocus) pageRefreshAction.setVisibility(View.GONE);
             if (hasFocus) {
                 TabRegistry.Tab activeTab = tabRegistry.current();
                 if (activeTab != null) {
                     address.setText(activeTab.url.equals("about:blank") ? "" : activeTab.url);
                 }
                 address.selectAll();
+                if (addressClear != null) {
+                    addressClear.setVisibility(address.getText().length() > 0
+                        ? View.VISIBLE : View.GONE);
+                }
                 locationIdentity.setImageResource(R.drawable.ic_browser_search);
+                locationIdentity.setColorFilter(activeTab != null && activeTab.privateMode
+                    ? PRIVATE_ACCENT : ACCENT);
             } else {
+                if (addressClear != null) addressClear.setVisibility(View.GONE);
                 clearAddressSuggestions();
                 updateNavigation();
             }
@@ -706,22 +815,24 @@ public final class ChromiumTestActivity extends Activity {
         return swatches[(name.hashCode() & 0x7fffffff) % swatches.length];
     }
 
-    private LinearLayout shortcutTile(SpeedDial entry, boolean privateTab) {
+    private LinearLayout shortcutTile(SpeedDial entry, int iconSizeDp) {
         LinearLayout cell = new LinearLayout(this);
         cell.setOrientation(LinearLayout.VERTICAL);
         cell.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        cell.setPadding(dp(3), dp(7), dp(3), dp(4));
+        cell.setPadding(dp(2), dp(6), dp(2), dp(4));
+        cell.setBackground(new RippleDrawable(ColorStateList.valueOf(0x20FFFFFF),
+            rounded(Color.TRANSPARENT, 14, Color.TRANSPARENT), null));
         String initial = entry.name.isEmpty() ? "•" : entry.name.substring(0, 1);
-        TextView glyph = text(initial, 25, PRIMARY, true);
+        TextView glyph = text(initial, iconSizeDp < 54 ? 21 : 23, PRIMARY, true);
         glyph.setGravity(Gravity.CENTER);
-        glyph.setBackground(rounded(shortcutAccent(entry.name), 19, Color.TRANSPARENT));
-        cell.addView(glyph, new LinearLayout.LayoutParams(dp(60), dp(60)));
-        TextView label = text(entry.name, 12, PRIMARY, false);
+        glyph.setBackground(rounded(shortcutAccent(entry.name), 15, Color.TRANSPARENT));
+        cell.addView(glyph, new LinearLayout.LayoutParams(dp(iconSizeDp), dp(iconSizeDp)));
+        TextView label = text(entry.name, 11, PRIMARY, false);
         label.setGravity(Gravity.CENTER);
         label.setSingleLine(true);
         label.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams caption = new LinearLayout.LayoutParams(-1, dp(30));
-        caption.topMargin = dp(3);
+        LinearLayout.LayoutParams caption = new LinearLayout.LayoutParams(-1, dp(22));
+        caption.topMargin = dp(4);
         cell.addView(label, caption);
         cell.setContentDescription(entry.name + " ショートカット");
         cell.setOnClickListener(v -> navigateCurrentTab(entry.url));
@@ -732,19 +843,22 @@ public final class ChromiumTestActivity extends Activity {
         return cell;
     }
 
-    private LinearLayout addShortcutTile() {
+    private LinearLayout addShortcutTile(int iconSizeDp) {
         LinearLayout cell = new LinearLayout(this);
         cell.setOrientation(LinearLayout.VERTICAL);
         cell.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        cell.setPadding(dp(3), dp(7), dp(3), dp(4));
+        cell.setPadding(dp(2), dp(6), dp(2), dp(4));
+        cell.setBackground(new RippleDrawable(ColorStateList.valueOf(0x20FFFFFF),
+            rounded(Color.TRANSPARENT, 14, Color.TRANSPARENT), null));
         ImageView symbol = iconView(R.drawable.ic_browser_plus, SECONDARY);
-        symbol.setPadding(dp(17), dp(17), dp(17), dp(17));
-        symbol.setBackground(rounded(SURFACE, 19, BORDER));
-        cell.addView(symbol, new LinearLayout.LayoutParams(dp(60), dp(60)));
-        TextView label = text("追加", 12, SECONDARY, false);
+        int pad = dp(iconSizeDp < 54 ? 14 : 16);
+        symbol.setPadding(pad, pad, pad, pad);
+        symbol.setBackground(rounded(SURFACE, 15, BORDER));
+        cell.addView(symbol, new LinearLayout.LayoutParams(dp(iconSizeDp), dp(iconSizeDp)));
+        TextView label = text("追加", 11, SECONDARY, false);
         label.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams labelSize = new LinearLayout.LayoutParams(-1, dp(30));
-        labelSize.topMargin = dp(3);
+        LinearLayout.LayoutParams labelSize = new LinearLayout.LayoutParams(-1, dp(22));
+        labelSize.topMargin = dp(4);
         cell.addView(label, labelSize);
         cell.setContentDescription("ショートカットを追加");
         cell.setOnClickListener(v -> editSpeedDial(null));
@@ -754,18 +868,18 @@ public final class ChromiumTestActivity extends Activity {
     private void editSpeedDial(SpeedDial original) {
         LinearLayout fields = new LinearLayout(this);
         fields.setOrientation(LinearLayout.VERTICAL);
-        fields.setPadding(dp(22), dp(5), dp(22), dp(2));
+        fields.setPadding(dp(22), dp(8), dp(22), dp(4));
         EditText name = new EditText(this);
         name.setSingleLine(true);
         name.setHint("名前");
         name.setText(original == null ? "" : original.name);
-        fields.addView(name, new LinearLayout.LayoutParams(-1, dp(56)));
+        fields.addView(name, new LinearLayout.LayoutParams(-1, dp(52)));
         EditText url = new EditText(this);
         url.setSingleLine(true);
         url.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         url.setHint("https://example.com/");
         url.setText(original == null ? "" : original.url);
-        fields.addView(url, new LinearLayout.LayoutParams(-1, dp(56)));
+        fields.addView(url, new LinearLayout.LayoutParams(-1, dp(52)));
         AlertDialog.Builder dialog = new AlertDialog.Builder(this)
             .setTitle(original == null ? "ショートカットを追加" : "ショートカットを編集")
             .setView(fields)
@@ -785,7 +899,7 @@ public final class ChromiumTestActivity extends Activity {
                 // query or JavaScript URL must not become a persistent link.
                 if (trimmedName.isEmpty() || !isPersistable(target)
                         || "about:blank".equals(target)) {
-                    Toast.makeText(this, "名前とhttp(s)のURLを入力してね",
+                    Toast.makeText(this, "名前と http(s) のURLを入力してください",
                         Toast.LENGTH_LONG).show();
                     return;
                 }
@@ -800,7 +914,7 @@ public final class ChromiumTestActivity extends Activity {
                     }
                 }
                 if (entries.size() >= 30) {
-                    Toast.makeText(this, "ショートカットは30件まで", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "ショートカットは30件まで登録できます", Toast.LENGTH_SHORT).show();
                     return;
                 }
                 entries.add(new SpeedDial(trimmedName.substring(0,
@@ -822,62 +936,68 @@ public final class ChromiumTestActivity extends Activity {
         scroll.setVerticalScrollBarEnabled(false);
         overlay.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
 
+        int widthDp = getResources().getConfiguration().screenWidthDp;
+        boolean compact = widthDp < 360;
+        int sidePad = dp(compact ? 12 : 16);
+        int iconSizeDp = compact ? 52 : 56;
+        int columns = widthDp >= 600 ? 6 : 4;
+
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(dp(18), dp(46), dp(18), dp(28));
+        body.setPadding(sidePad, dp(compact ? 20 : 28), sidePad, dp(16));
         scroll.addView(body);
-        TextView wordmark = text("Velocity", 35, PRIMARY, true);
+        TextView wordmark = text("Velocity", 32, PRIMARY, true);
         wordmark.setLetterSpacing(-0.035f);
         wordmark.setGravity(Gravity.CENTER);
-        body.addView(wordmark, new LinearLayout.LayoutParams(-1, dp(70)));
+        body.addView(wordmark, new LinearLayout.LayoutParams(-1, dp(48)));
         TextView tagline = text("Browse your way", 12, SECONDARY, false);
         tagline.setGravity(Gravity.CENTER);
-        body.addView(tagline, new LinearLayout.LayoutParams(-1, dp(24)));
+        body.addView(tagline, new LinearLayout.LayoutParams(-1, dp(22)));
         Button search = makeButton("検索またはURLを入力", "ウェブを検索", this::focusAddress);
         search.setTextSize(15);
         search.setTextColor(SECONDARY);
         search.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-        search.setPadding(dp(18), 0, dp(12), 0);
+        search.setPadding(dp(18), 0, dp(14), 0);
         search.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_browser_search, 0, 0, 0);
         search.setCompoundDrawableTintList(ColorStateList.valueOf(ACCENT));
         search.setCompoundDrawablePadding(dp(12));
-        search.setBackground(rounded(SURFACE, 26, Color.TRANSPARENT));
-        LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(-1, dp(56));
-        searchLp.topMargin = dp(28);
+        search.setBackground(new RippleDrawable(ColorStateList.valueOf(0x20FFFFFF),
+            rounded(SURFACE, 26, BORDER), null));
+        LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(-1, dp(50));
+        searchLp.topMargin = dp(compact ? 16 : 22);
         body.addView(search, searchLp);
 
         LinearLayout rowTitle = new LinearLayout(this);
         rowTitle.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams headerLp = new LinearLayout.LayoutParams(-1, dp(60));
-        headerLp.topMargin = dp(21);
+        LinearLayout.LayoutParams headerLp = new LinearLayout.LayoutParams(-1, dp(34));
+        headerLp.topMargin = dp(compact ? 14 : 20);
+        headerLp.bottomMargin = dp(4);
         body.addView(rowTitle, headerLp);
-        TextView section = text("ショートカット", 16, PRIMARY, true);
+        TextView section = text("ショートカット", 15, PRIMARY, true);
         rowTitle.addView(section, new LinearLayout.LayoutParams(0, -1, 1));
-        Button edit = iconButton(R.drawable.ic_browser_plus, "ショートカットを追加",
-            () -> editSpeedDial(null));
-        edit.setBackground(rounded(SURFACE, 14, Color.TRANSPARENT));
-        rowTitle.addView(edit, new LinearLayout.LayoutParams(dp(42), dp(42)));
+        TextView editHint = text("長押しで編集", 11, SECONDARY, false);
+        editHint.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+        rowTitle.addView(editHint, new LinearLayout.LayoutParams(-2, -1));
 
         List<SpeedDial> entries = readSpeedDials();
-        int widthDp = getResources().getConfiguration().screenWidthDp;
-        int columns = widthDp < 360 ? 3 : 4;
         if (getSharedPreferences(TAB_PREFS, MODE_PRIVATE)
                 .getBoolean("show_speed_dials", true)) {
+            int rowHeightDp = iconSizeDp + 38;
             for (int i = 0; i < entries.size() + 1; i += columns) {
                 LinearLayout row = new LinearLayout(this);
                 row.setGravity(Gravity.TOP);
-                body.addView(row, new LinearLayout.LayoutParams(-1, dp(112)));
+                body.addView(row, new LinearLayout.LayoutParams(-1, dp(rowHeightDp)));
                 for (int col = 0; col < columns; col++) {
                     int index = i + col;
-                    View tile = index < entries.size() ? shortcutTile(entries.get(index), false)
-                        : index == entries.size() ? addShortcutTile() : new View(this);
-                    row.addView(tile, new LinearLayout.LayoutParams(0, dp(108), 1));
+                    View tile = index < entries.size() ? shortcutTile(entries.get(index), iconSizeDp)
+                        : index == entries.size() ? addShortcutTile(iconSizeDp) : new View(this);
+                    row.addView(tile, new LinearLayout.LayoutParams(0, dp(rowHeightDp - 2), 1));
                 }
             }
         } else {
-            TextView empty = text("ショートカットは設定で表示できるよ", 13,
+            TextView empty = text("ショートカットは設定から表示できます", 13,
                 SECONDARY, false);
-            body.addView(empty, new LinearLayout.LayoutParams(-1, dp(55)));
+            body.addView(empty, new LinearLayout.LayoutParams(-1, dp(48)));
         }
     }
     private void updateHomeState() {
@@ -1200,7 +1320,7 @@ public final class ChromiumTestActivity extends Activity {
         if (tab == null) return;
         String host = SiteBlockPolicy.hostOf(tab.url);
         if (host == null) {
-            Toast.makeText(this, "HTTP(S)ページでのみ設定できるよ", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "HTTP(S)ページでのみ設定できます", Toast.LENGTH_SHORT).show();
             return;
         }
         Set<String> next;
@@ -1420,8 +1540,10 @@ public final class ChromiumTestActivity extends Activity {
                             mainHandler.postDelayed(() -> captureVisibleTabPreview(tab, null), 650L);
                             mainHandler.postDelayed(() -> captureVisibleTabPreview(tab, null), 1800L);
                         }
-                        browser.setDarkMode(getSharedPreferences(TAB_PREFS, MODE_PRIVATE)
-                            .getBoolean("force_dark", false));
+                        boolean forceDark = getSharedPreferences(TAB_PREFS, MODE_PRIVATE)
+                            .getBoolean("force_dark", false);
+                        browser.setDarkMode(forceDark);
+                        browser.setBackgroundColor(forceDark ? CANVAS : Color.WHITE);
                         refreshCosmetics(browser, tab);
                         if (externalBenchmarkRequested) {
                             browser.evaluateJavaScript(PageTimingProbe.script());
@@ -1744,7 +1866,7 @@ public final class ChromiumTestActivity extends Activity {
             (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
         if (clipboard == null) return;
         clipboard.setPrimaryClip(android.content.ClipData.newPlainText(label, value));
-        Toast.makeText(this, label + "をコピーしたよ", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, label + "をコピーしました", Toast.LENGTH_SHORT).show();
     }
 
     private void activateCurrentTab() {
@@ -1886,15 +2008,34 @@ public final class ChromiumTestActivity extends Activity {
         }
     }
 
+    private static final double[] PAGE_ZOOM_LEVELS = { -1.22, 0, 1.22, 2.22 };
+    private static final String[] PAGE_ZOOM_LABELS = { "80%", "100%", "125%", "150%" };
+
+    private static int selectedZoomIndex(double level) {
+        int best = 1;
+        double bestDiff = Double.MAX_VALUE;
+        for (int i = 0; i < PAGE_ZOOM_LEVELS.length; i++) {
+            double diff = Math.abs(level - PAGE_ZOOM_LEVELS[i]);
+            if (diff < bestDiff) {
+                bestDiff = diff;
+                best = i;
+            }
+        }
+        return bestDiff <= 0.35 ? best : -1;
+    }
+
+    private static String formatZoomLabel(double level) {
+        int idx = selectedZoomIndex(level);
+        return idx >= 0 ? PAGE_ZOOM_LABELS[idx] : Math.round(Math.pow(1.2, level) * 100) + "%";
+    }
+
     private void showPageZoom() {
         TabRegistry.Tab tab = tabRegistry.current();
         if (tab == null || engine == null || tab.startupHome) return;
-        final double[] zoom = { -1.22, 0, 1.22, 2.22 };
-        final String[] labels = { "80%", "100%", "125%", "150%" };
         new AlertDialog.Builder(this).setTitle("ページの表示倍率")
-            .setSingleChoiceItems(labels, Math.abs(tab.zoomLevel) < 0.05 ? 1 : -1,
+            .setSingleChoiceItems(PAGE_ZOOM_LABELS, selectedZoomIndex(tab.zoomLevel),
                 (dialog, which) -> {
-                    tab.zoomLevel = zoom[which];
+                    tab.zoomLevel = PAGE_ZOOM_LEVELS[which];
                     engine.setZoomLevel(tab.zoomLevel);
                     if (!tab.privateMode) saveRegularTabs();
                     dialog.dismiss();
@@ -1908,7 +2049,7 @@ public final class ChromiumTestActivity extends Activity {
             (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         if (clipboard != null) {
             clipboard.setPrimaryClip(android.content.ClipData.newPlainText("URL", tab.url));
-            Toast.makeText(this, "URLをコピーした", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "URLをコピーしました", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -1916,7 +2057,7 @@ public final class ChromiumTestActivity extends Activity {
     private void shareCurrentPage() {
         TabRegistry.Tab tab = tabRegistry.current();
         if (tab == null || !isPersistable(tab.url) || "about:blank".equals(tab.url)) {
-            Toast.makeText(this, "共有できるページがないよ", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "共有できるページがありません", Toast.LENGTH_SHORT).show();
             return;
         }
         final String url = tab.url;
@@ -1932,7 +2073,7 @@ public final class ChromiumTestActivity extends Activity {
                     startActivity(Intent.createChooser(send, "ページを共有"));
                 } catch (RuntimeException error) {
                     Log.e(TAG, "Share chooser unavailable", error);
-                    Toast.makeText(this, "共有メニューを開けなかった", Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, "共有メニューを開けませんでした", Toast.LENGTH_LONG).show();
                 }
             });
         } catch (RuntimeException error) {
@@ -1944,16 +2085,26 @@ public final class ChromiumTestActivity extends Activity {
         if (back == null || forward == null) return;
         TabRegistry.Tab tab = tabRegistry.current();
         boolean ready = tab != null && engine != null;
-        back.setEnabled(ready && !tab.startupHome && tab.canGoBack);
-        forward.setEnabled(ready && !tab.startupHome && tab.canGoForward);
+        boolean canBack = ready && !tab.startupHome && tab.canGoBack;
+        boolean canForward = ready && !tab.startupHome && tab.canGoForward;
+        back.setEnabled(canBack);
+        back.setAlpha(canBack ? 1f : 0.35f);
+        forward.setEnabled(canForward);
+        forward.setAlpha(canForward ? 1f : 0.35f);
         if (tabsButton != null && tab != null) {
             int count = tabRegistry.countForMode(tab.privateMode);
-            tabsButton.setText((tab.privateMode ? "◇ " : "") + count);
+            if (tabsBadge != null) {
+                int badgeColor = tab.privateMode ? PRIVATE_ACCENT : PRIMARY;
+                tabsBadge.setText(count > 99 ? "99+" : String.valueOf(count));
+                tabsBadge.setTextSize(count > 99 ? 9 : 12);
+                tabsBadge.setTextColor(badgeColor);
+                tabsBadge.setBackground(roundedStroke(Color.TRANSPARENT, 6, badgeColor, dpF(1.8f)));
+            }
             tabsButton.setContentDescription(tab.privateMode ? "非公開タブ一覧" : "通常タブ一覧");
         }
         if (addressBar != null && tab != null) {
-            addressBar.setBackground(rounded(tab.privateMode ? ELEVATED : SURFACE, 17,
-                tab.privateMode ? SECONDARY : BORDER));
+            addressBar.setBackground(rounded(tab.privateMode ? PRIVATE_SURFACE : SURFACE, 24,
+                tab.privateMode ? PRIVATE_ACCENT : BORDER));
         }
         if (tab != null) {
             updateHomeState();
@@ -1962,9 +2113,29 @@ public final class ChromiumTestActivity extends Activity {
                 address.setText(displayAddress(tab.url));
             }
             if (locationIdentity != null && !address.hasFocus()) {
-                locationIdentity.setImageResource(tab.url.equals("about:blank")
-                    ? R.drawable.ic_browser_search : R.drawable.ic_browser_globe);
-                locationIdentity.setColorFilter(tab.privateMode ? SECONDARY : ACCENT);
+                boolean isBlank = "about:blank".equals(tab.url);
+                boolean isHttps = tab.url != null && tab.url.startsWith("https://");
+                if (isBlank) {
+                    locationIdentity.setImageResource(R.drawable.ic_browser_search);
+                    locationIdentity.setColorFilter(tab.privateMode ? PRIVATE_ACCENT : ACCENT);
+                } else if (isHttps) {
+                    locationIdentity.setImageResource(R.drawable.ic_browser_lock);
+                    locationIdentity.setColorFilter(tab.privateMode ? PRIVATE_ACCENT : ACCENT);
+                } else {
+                    locationIdentity.setImageResource(R.drawable.ic_browser_info);
+                    locationIdentity.setColorFilter(SECONDARY);
+                }
+            }
+            if (pageRefreshAction != null) {
+                boolean showRefresh = !address.hasFocus() && !"about:blank".equals(tab.url)
+                    && !tab.startupHome;
+                pageRefreshAction.setVisibility(showRefresh ? View.VISIBLE : View.GONE);
+                if (showRefresh) {
+                    pageRefreshAction.setImageResource(tab.loading
+                        ? R.drawable.ic_browser_close : R.drawable.ic_browser_refresh);
+                    pageRefreshAction.setContentDescription(tab.loading
+                        ? "読み込みを停止" : "ページを再読み込み");
+                }
             }
         }
     }
@@ -2239,61 +2410,70 @@ public final class ChromiumTestActivity extends Activity {
 
         LinearLayout heading = new LinearLayout(this);
         heading.setGravity(Gravity.CENTER_VERTICAL);
-        heading.setPadding(dp(12), dp(8), dp(12), dp(8));
-        panel.addView(heading, new LinearLayout.LayoutParams(-1, dp(56)));
+        heading.setPadding(dp(8), dp(4), dp(4), dp(6));
+        panel.addView(heading, new LinearLayout.LayoutParams(-1, dp(52)));
 
         TextView title = text("ブックマーク", 20, PRIMARY, true);
         heading.addView(title, new LinearLayout.LayoutParams(0, -1, 1));
-
-        Button close = iconButton(R.drawable.ic_browser_close, "閉じる", () -> dialog[0].dismiss());
-        heading.addView(close, new LinearLayout.LayoutParams(dp(48), dp(48)));
-
-        EditText search = new EditText(this);
-        search.setSingleLine(true);
-        search.setTextSize(14);
-        search.setTextColor(PRIMARY);
-        search.setHintTextColor(SECONDARY);
-        search.setHint("ブックマークを検索");
-        search.setPadding(dp(12), dp(8), dp(12), dp(8));
-        search.setBackground(rounded(ELEVATED, 10, Color.TRANSPARENT));
-        LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(-1, dp(44));
-        searchLp.setMargins(dp(12), 0, dp(12), dp(8));
-        panel.addView(search, searchLp);
 
         Button backup = makeButton("バックアップ", "ブックマークの読み込み・保存", () -> {
             dialog[0].dismiss();
             openBookmarkTransferMenu();
         });
-        LinearLayout.LayoutParams backupLp = new LinearLayout.LayoutParams(-1, dp(44));
-        backupLp.setMargins(dp(12), 0, dp(12), 0);
-        panel.addView(backup, backupLp);
+        backup.setTextSize(12);
+        backup.setTextColor(ACCENT);
+        backup.setPadding(dp(12), 0, dp(12), 0);
+        backup.setBackground(new RippleDrawable(ColorStateList.valueOf(0x25FFFFFF),
+            rounded(ELEVATED, 16, BORDER), null));
+        LinearLayout.LayoutParams backupLp = new LinearLayout.LayoutParams(-2, dp(40));
+        backupLp.rightMargin = dp(4);
+        heading.addView(backup, backupLp);
+
+        ImageButton close = iconButton(R.drawable.ic_browser_close, "閉じる", () -> dialog[0].dismiss());
+        heading.addView(close, new LinearLayout.LayoutParams(dp(48), dp(48)));
+
+        EditText search = new EditText(this);
+        search.setSingleLine(true);
+        search.setGravity(Gravity.CENTER_VERTICAL);
+        search.setTextSize(14);
+        search.setTextColor(PRIMARY);
+        search.setHintTextColor(SECONDARY);
+        search.setHint("ブックマークを検索");
+        search.setPadding(dp(14), dp(8), dp(14), dp(8));
+        search.setBackground(rounded(ELEVATED, 14, BORDER));
+        LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(-1, dp(44));
+        searchLp.setMargins(dp(4), 0, dp(4), dp(8));
+        panel.addView(search, searchLp);
 
         BoundedScrollView scroll = new BoundedScrollView();
         panel.addView(scroll, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout items = sheetPanel();
         scroll.addView(items);
 
-        Runnable render = () -> {
+        final Runnable[] renderRef = new Runnable[1];
+        renderRef[0] = () -> {
             items.removeAllViews();
             String q = search.getText().toString();
             List<BookmarkStore.Bookmark> list = bookmarkStore.search(q);
             if (list.isEmpty()) {
                 TextView empty = text(q.trim().isEmpty() ? "ブックマークはまだありません" : "一致するブックマークがありません", 14, SECONDARY, false);
                 empty.setGravity(Gravity.CENTER);
-                empty.setPadding(dp(12), dp(40), dp(12), dp(40));
+                empty.setPadding(dp(12), dp(36), dp(12), dp(36));
                 items.addView(empty, new LinearLayout.LayoutParams(-1, -2));
             } else {
                 for (BookmarkStore.Bookmark b : list) {
                     LinearLayout row = new LinearLayout(this);
                     row.setGravity(Gravity.CENTER_VERTICAL);
-                    row.setPadding(dp(8), dp(8), dp(8), dp(8));
+                    row.setPadding(dp(6), dp(6), dp(2), dp(6));
+                    row.setBackground(new RippleDrawable(ColorStateList.valueOf(0x20FFFFFF),
+                        rounded(SURFACE, 12, Color.TRANSPARENT), null));
 
-                    ImageView icon = iconView(R.drawable.ic_browser_globe, SECONDARY);
+                    ImageView icon = iconView(R.drawable.ic_browser_bookmark, ACCENT);
                     row.addView(icon, new LinearLayout.LayoutParams(dp(36), dp(36)));
 
                     LinearLayout labels = new LinearLayout(this);
                     labels.setOrientation(LinearLayout.VERTICAL);
-                    labels.setPadding(dp(8), 0, dp(8), 0);
+                    labels.setPadding(dp(8), 0, dp(6), 0);
 
                     TextView name = text(b.title, 14, PRIMARY, false);
                     name.setSingleLine(true);
@@ -2311,11 +2491,10 @@ public final class ChromiumTestActivity extends Activity {
                         navigateCurrentTab(b.url);
                     });
 
-                    Button del = iconButton(R.drawable.ic_browser_close, "削除", () -> {
+                    ImageButton del = iconButton(R.drawable.ic_browser_close, SECONDARY, 15, "削除", () -> {
                         bookmarkStore.removeById(b.id);
                         saveBookmarks();
-                        dialog[0].dismiss();
-                        showBookmarks(search.getText().toString());
+                        renderRef[0].run();
                     });
                     row.addView(del, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
@@ -2326,14 +2505,14 @@ public final class ChromiumTestActivity extends Activity {
 
         search.addTextChangedListener(new android.text.TextWatcher() {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            public void onTextChanged(CharSequence s, int start, int before, int count) { render.run(); }
+            public void onTextChanged(CharSequence s, int start, int before, int count) { renderRef[0].run(); }
             public void afterTextChanged(android.text.Editable s) {}
         });
 
         if (initialQuery != null && !initialQuery.isEmpty()) {
             search.setText(initialQuery);
         } else {
-            render.run();
+            renderRef[0].run();
         }
 
         dialog[0] = bottomSheet(panel);
@@ -2359,40 +2538,45 @@ public final class ChromiumTestActivity extends Activity {
 
         LinearLayout heading = new LinearLayout(this);
         heading.setGravity(Gravity.CENTER_VERTICAL);
-        heading.setPadding(dp(12), dp(8), dp(12), dp(8));
-        panel.addView(heading, new LinearLayout.LayoutParams(-1, dp(56)));
+        heading.setPadding(dp(8), dp(4), dp(4), dp(6));
+        panel.addView(heading, new LinearLayout.LayoutParams(-1, dp(52)));
 
         TextView title = text("閲覧履歴", 20, PRIMARY, true);
         heading.addView(title, new LinearLayout.LayoutParams(0, -1, 1));
 
-        Button clear = iconButton(R.drawable.ic_browser_close, "すべて消去", () -> {
+        final Runnable[] renderRef = new Runnable[1];
+        ImageButton clear = iconButton(R.drawable.ic_browser_trash, SECONDARY, 13, "すべて消去", () -> {
+            if (historyStore.all().isEmpty()) {
+                Toast.makeText(this, "消去する履歴がありません", Toast.LENGTH_SHORT).show();
+                return;
+            }
             new AlertDialog.Builder(this)
                 .setTitle("履歴を消去")
-                .setMessage("すべての閲覧履歴を消去する？")
+                .setMessage("すべての閲覧履歴を消去しますか？")
                 .setPositiveButton("消去", (d, w) -> {
                     historyStore.clear();
                     saveHistory();
-                    dialog[0].dismiss();
-                    showHistory();
+                    if (renderRef[0] != null) renderRef[0].run();
                 })
                 .setNegativeButton("キャンセル", null)
                 .show();
         });
         heading.addView(clear, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
-        Button close = iconButton(R.drawable.ic_browser_close, "閉じる", () -> dialog[0].dismiss());
+        ImageButton close = iconButton(R.drawable.ic_browser_close, "閉じる", () -> dialog[0].dismiss());
         heading.addView(close, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         EditText search = new EditText(this);
         search.setSingleLine(true);
+        search.setGravity(Gravity.CENTER_VERTICAL);
         search.setTextSize(14);
         search.setTextColor(PRIMARY);
         search.setHintTextColor(SECONDARY);
         search.setHint("閲覧履歴を検索");
-        search.setPadding(dp(12), dp(8), dp(12), dp(8));
-        search.setBackground(rounded(ELEVATED, 10, Color.TRANSPARENT));
+        search.setPadding(dp(14), dp(8), dp(14), dp(8));
+        search.setBackground(rounded(ELEVATED, 14, BORDER));
         LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(-1, dp(44));
-        searchLp.setMargins(dp(12), 0, dp(12), dp(8));
+        searchLp.setMargins(dp(4), 0, dp(4), dp(8));
         panel.addView(search, searchLp);
 
         BoundedScrollView scroll = new BoundedScrollView();
@@ -2400,28 +2584,33 @@ public final class ChromiumTestActivity extends Activity {
         LinearLayout items = sheetPanel();
         scroll.addView(items);
 
-        Runnable render = () -> {
+        renderRef[0] = () -> {
             items.removeAllViews();
             String q = search.getText().toString();
             List<HistoryStore.HistoryEntry> list = historyStore.search(q);
+            boolean hasAny = !historyStore.all().isEmpty();
+            clear.setEnabled(hasAny);
+            clear.setAlpha(hasAny ? 1f : 0.35f);
             if (list.isEmpty()) {
                 TextView empty = text(q.trim().isEmpty() ? "履歴はまだありません" : "一致する履歴がありません", 14, SECONDARY, false);
                 empty.setGravity(Gravity.CENTER);
-                empty.setPadding(dp(12), dp(40), dp(12), dp(40));
+                empty.setPadding(dp(12), dp(36), dp(12), dp(36));
                 items.addView(empty, new LinearLayout.LayoutParams(-1, -2));
             } else {
                 java.text.SimpleDateFormat format = new java.text.SimpleDateFormat("MM/dd HH:mm", java.util.Locale.getDefault());
                 for (HistoryStore.HistoryEntry e : list) {
                     LinearLayout row = new LinearLayout(this);
                     row.setGravity(Gravity.CENTER_VERTICAL);
-                    row.setPadding(dp(8), dp(8), dp(8), dp(8));
+                    row.setPadding(dp(6), dp(6), dp(2), dp(6));
+                    row.setBackground(new RippleDrawable(ColorStateList.valueOf(0x20FFFFFF),
+                        rounded(SURFACE, 12, Color.TRANSPARENT), null));
 
                     ImageView icon = iconView(R.drawable.ic_browser_history, SECONDARY);
                     row.addView(icon, new LinearLayout.LayoutParams(dp(36), dp(36)));
 
                     LinearLayout labels = new LinearLayout(this);
                     labels.setOrientation(LinearLayout.VERTICAL);
-                    labels.setPadding(dp(8), 0, dp(8), 0);
+                    labels.setPadding(dp(8), 0, dp(6), 0);
 
                     TextView name = text(e.title, 14, PRIMARY, false);
                     name.setSingleLine(true);
@@ -2439,11 +2628,10 @@ public final class ChromiumTestActivity extends Activity {
                         navigateCurrentTab(e.url);
                     });
 
-                    Button del = iconButton(R.drawable.ic_browser_close, "削除", () -> {
+                    ImageButton del = iconButton(R.drawable.ic_browser_close, SECONDARY, 15, "削除", () -> {
                         historyStore.removeById(e.id);
                         saveHistory();
-                        dialog[0].dismiss();
-                        showHistory(search.getText().toString());
+                        renderRef[0].run();
                     });
                     row.addView(del, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
@@ -2454,14 +2642,14 @@ public final class ChromiumTestActivity extends Activity {
 
         search.addTextChangedListener(new android.text.TextWatcher() {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            public void onTextChanged(CharSequence s, int start, int before, int count) { render.run(); }
+            public void onTextChanged(CharSequence s, int start, int before, int count) { renderRef[0].run(); }
             public void afterTextChanged(android.text.Editable s) {}
         });
 
         if (initialQuery != null && !initialQuery.isEmpty()) {
             search.setText(initialQuery);
         } else {
-            render.run();
+            renderRef[0].run();
         }
 
         dialog[0] = bottomSheet(panel);
@@ -2477,9 +2665,9 @@ public final class ChromiumTestActivity extends Activity {
         String host = parsed.getHost() == null ? "Webページ" : parsed.getHost();
         boolean secure = "https".equalsIgnoreCase(parsed.getScheme());
         new AlertDialog.Builder(this).setTitle(host)
-            .setMessage((secure ? "HTTPSで接続" : "暗号化されていない可能性がある接続")
+            .setMessage((secure ? "HTTPSで保護された接続" : "暗号化されていない可能性がある接続")
                 + "\n\nURL: " + tab.url
-                + "\n\nサイトの許可と証明書検証はChromium側で処理されるよ。")
+                + "\n\nサイトの権限と証明書検証はChromium側で処理されます。")
             .setPositiveButton("閉じる", null).show();
     }
 
@@ -2504,12 +2692,39 @@ public final class ChromiumTestActivity extends Activity {
         boolean bottom = addressBarAtBottom();
         if (footerIndex < 0 || contentIndex < 0) return;
         boolean alreadyBelow = footerIndex > contentIndex;
-        if (alreadyBelow == bottom) return;
-        browserRoot.removeView(browserFooter);
-        // A hidden internal header occupies index 0.
-        browserRoot.addView(browserFooter, bottom ? browserRoot.getChildCount() : 1,
-            new LinearLayout.LayoutParams(-1, -2));
+        if (alreadyBelow != bottom) {
+            browserRoot.removeView(browserFooter);
+            // A hidden internal header occupies index 0.
+            browserRoot.addView(browserFooter, bottom ? browserRoot.getChildCount() : 1,
+                new LinearLayout.LayoutParams(-1, -2));
+        }
+        reorderFooterChildren(bottom);
         browserRoot.post(this::positionActiveExternalSurface);
+    }
+
+    private void reorderFooterChildren(boolean bottom) {
+        if (browserFooter == null || progressLine == null || addressSuggestionsScroll == null
+                || addressBar == null || toolbarActions == null) return;
+        browserFooter.removeAllViews();
+        LinearLayout.LayoutParams progressLp = new LinearLayout.LayoutParams(-1, dp(2));
+        progressLp.setMargins(dp(8), bottom ? 0 : dp(4), dp(8), bottom ? dp(4) : 0);
+        LinearLayout.LayoutParams suggestionsLp = new LinearLayout.LayoutParams(-1, -2);
+        suggestionsLp.topMargin = bottom ? 0 : dp(6);
+        suggestionsLp.bottomMargin = bottom ? dp(6) : 0;
+        LinearLayout.LayoutParams addressLp = new LinearLayout.LayoutParams(-1, dp(50));
+        LinearLayout.LayoutParams toolbarLp = new LinearLayout.LayoutParams(-1, dp(48));
+        toolbarLp.topMargin = dp(2);
+        if (bottom) {
+            browserFooter.addView(progressLine, progressLp);
+            browserFooter.addView(addressSuggestionsScroll, suggestionsLp);
+            browserFooter.addView(addressBar, addressLp);
+            browserFooter.addView(toolbarActions, toolbarLp);
+        } else {
+            browserFooter.addView(addressBar, addressLp);
+            browserFooter.addView(toolbarActions, toolbarLp);
+            browserFooter.addView(addressSuggestionsScroll, suggestionsLp);
+            browserFooter.addView(progressLine, progressLp);
+        }
     }
 
     private boolean navigateCurrentTab(String url) {
@@ -2543,9 +2758,35 @@ public final class ChromiumTestActivity extends Activity {
 
     private void clearAddressSuggestions() {
         mainHandler.removeCallbacks(refreshAddressSuggestions);
+        if (addressSuggestionsScroll != null) addressSuggestionsScroll.setVisibility(View.GONE);
         if (addressSuggestions == null) return;
-        addressSuggestions.setVisibility(View.GONE);
         addressSuggestions.removeAllViews();
+    }
+
+    private void addSuggestionItem(LinearLayout parent, int iconRes, String titleText,
+                                   String subtitleText, Runnable click) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(8), dp(6), dp(10), dp(6));
+        row.setMinimumHeight(dp(50));
+        row.setBackground(new RippleDrawable(ColorStateList.valueOf(0x20FFFFFF),
+            rounded(Color.TRANSPARENT, 10, Color.TRANSPARENT), null));
+        row.addView(iconView(iconRes, SECONDARY), new LinearLayout.LayoutParams(dp(36), dp(36)));
+        LinearLayout labels = new LinearLayout(this);
+        labels.setOrientation(LinearLayout.VERTICAL);
+        labels.setPadding(dp(8), 0, 0, 0);
+        TextView name = text(titleText, 14, PRIMARY, false);
+        name.setSingleLine(true);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        labels.addView(name);
+        TextView detail = text(subtitleText, 11, SECONDARY, false);
+        detail.setSingleLine(true);
+        detail.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        labels.addView(detail);
+        row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+        row.setContentDescription(titleText + " " + subtitleText);
+        row.setOnClickListener(v -> click.run());
+        parent.addView(row, new LinearLayout.LayoutParams(-1, -2));
     }
 
     private void updateAddressSuggestions() {
@@ -2578,7 +2819,10 @@ public final class ChromiumTestActivity extends Activity {
         for (AddressSuggestions.Item match : matches) {
             String label = match.title() == null || match.title().isBlank()
                 ? displayAddress(match.url()) : match.title();
-            addMenuItem(addressSuggestions, R.drawable.ic_browser_search, label,
+            int iconRes = "開いているタブ".equals(match.source()) ? R.drawable.ic_browser_tabs
+                : "ブックマーク".equals(match.source()) ? R.drawable.ic_browser_bookmark
+                : R.drawable.ic_browser_history;
+            addSuggestionItem(addressSuggestions, iconRes, label,
                 match.source() + " · " + displayAddress(match.url()), () -> {
                     TabRegistry.Tab active = tabRegistry.current();
                     if (active == null || active != current || active.privateMode) return;
@@ -2594,13 +2838,13 @@ public final class ChromiumTestActivity extends Activity {
                     }
                 });
         }
-        addressSuggestions.setVisibility(View.VISIBLE);
+        if (addressSuggestionsScroll != null) addressSuggestionsScroll.setVisibility(View.VISIBLE);
     }
 
     private void loadAddress() {
         String parsed = NavigationPolicy.parse(address.getText().toString());
         if (parsed == null) {
-            Toast.makeText(this, "HTTP(S) URLか検索語を入力", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "HTTP(S) URLまたは検索語を入力してください", Toast.LENGTH_LONG).show();
             return;
         }
         if (!navigateCurrentTab(parsed)) return;
@@ -2628,7 +2872,8 @@ public final class ChromiumTestActivity extends Activity {
         BoundedScrollView() {
             super(ChromiumTestActivity.this);
             setFillViewport(false);
-            setVerticalScrollBarEnabled(false);
+            setVerticalScrollBarEnabled(true);
+            setScrollbarFadingEnabled(true);
             setClipToPadding(false);
         }
 
@@ -2662,16 +2907,29 @@ public final class ChromiumTestActivity extends Activity {
     private Dialog bottomSheet(LinearLayout panel, boolean privateMode,
             android.content.DialogInterface.OnDismissListener onDismiss) {
         Dialog sheet = new Dialog(this);
+        sheet.requestWindowFeature(Window.FEATURE_NO_TITLE);
         if (onDismiss != null) sheet.setOnDismissListener(onDismiss);
-        panel.setPadding(dp(BrowserUiLayout.SHEET_SIDE_PADDING_DP), dp(7),
-            dp(BrowserUiLayout.SHEET_SIDE_PADDING_DP), dp(15));
+        final int sidePad = dp(BrowserUiLayout.SHEET_SIDE_PADDING_DP);
+        final int topPad = dp(10);
+        final int bottomPad = dp(16);
+        panel.setPadding(sidePad, topPad, sidePad, bottomPad);
+        if (Build.VERSION.SDK_INT >= 30) {
+            panel.setOnApplyWindowInsetsListener((view, insets) -> {
+                android.graphics.Insets safe = insets.getInsets(
+                    android.view.WindowInsets.Type.navigationBars()
+                        | android.view.WindowInsets.Type.displayCutout());
+                view.setPadding(sidePad + safe.left, topPad, sidePad + safe.right,
+                    bottomPad + safe.bottom);
+                return insets;
+            });
+        }
         View dragHandle = new View(this);
         dragHandle.setBackground(rounded(BORDER, 3, Color.TRANSPARENT));
         LinearLayout.LayoutParams handleLp = new LinearLayout.LayoutParams(dp(36), dp(4));
         handleLp.gravity = Gravity.CENTER_HORIZONTAL;
-        handleLp.bottomMargin = dp(12);
+        handleLp.bottomMargin = dp(10);
         panel.addView(dragHandle, 0, handleLp);
-        panel.setBackground(rounded(SURFACE, 24, BORDER));
+        panel.setBackground(roundedTop(SURFACE, 22, BORDER));
         sheet.setContentView(panel);
         Window window = sheet.getWindow();
         if (window != null) {
@@ -2680,7 +2938,7 @@ public final class ChromiumTestActivity extends Activity {
             if (privateMode) {
                 window.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
             }
-            window.setDimAmount(0.33f);
+            window.setDimAmount(0.4f);
         }
         sheet.show();
         if (window != null) {
@@ -3066,6 +3324,15 @@ public final class ChromiumTestActivity extends Activity {
         Dialog screen = new Dialog(this);
         screen.requestWindowFeature(Window.FEATURE_NO_TITLE);
         content.setBackgroundColor(TAB_SWITCHER_BACKGROUND);
+        if (Build.VERSION.SDK_INT >= 30) {
+            content.setOnApplyWindowInsetsListener((view, insets) -> {
+                android.graphics.Insets safe = insets.getInsets(
+                    android.view.WindowInsets.Type.systemBars()
+                        | android.view.WindowInsets.Type.displayCutout());
+                view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+                return insets;
+            });
+        }
         screen.setContentView(content);
         Window window = screen.getWindow();
         if (window != null) {
@@ -3085,6 +3352,13 @@ public final class ChromiumTestActivity extends Activity {
         return screen;
     }
 
+    private FrameLayout paddedDialogField(EditText field) {
+        FrameLayout box = new FrameLayout(this);
+        box.setPadding(dp(22), dp(8), dp(22), dp(4));
+        box.addView(field, new FrameLayout.LayoutParams(-1, dp(52)));
+        return box;
+    }
+
     private record OverviewEntry(String key, java.util.function.Supplier<View> view) {}
 
     private void showTabOverview(int mode, String expandedGroup) {
@@ -3102,20 +3376,6 @@ public final class ChromiumTestActivity extends Activity {
             captureVisibleTabPreview(focused, null);
         }
         boolean privateMode = mode == TAB_VIEW_PRIVATE;
-        int normalCount = tabRegistry.countForMode(false);
-        int privateCount = tabRegistry.countForMode(true);
-        Map<String, List<TabRegistry.Tab>> namedGroups = new LinkedHashMap<>();
-        for (TabRegistry.Tab tab : tabRegistry.tabsForMode(privateMode)) {
-            String key = tab.groupKey();
-            if (key != null) namedGroups.computeIfAbsent(key, unused -> new ArrayList<>()).add(tab);
-        }
-        List<TabRegistry.Tab> expandedMembers = namedGroups.get(expandedGroup);
-        String headingText = expandedGroup != null
-            ? (expandedMembers == null ? "グループ" : expandedMembers.get(0).group)
-            : mode == TAB_VIEW_PRIVATE ? "非公開タブ (" + privateCount + ")"
-            : mode == TAB_VIEW_GROUPS ? "グループ (" + namedGroups.size() + ")"
-            : mode == TAB_VIEW_RECENT ? "最近閉じたタブ"
-            : "タブ (" + normalCount + ")";
 
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
@@ -3123,16 +3383,16 @@ public final class ChromiumTestActivity extends Activity {
 
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(14), dp(9), dp(11), dp(8));
-        page.addView(header, new LinearLayout.LayoutParams(-1, dp(64)));
+        header.setPadding(dp(12), dp(6), dp(8), dp(6));
+        page.addView(header, new LinearLayout.LayoutParams(-1, dp(60)));
         if (expandedGroup != null) {
-            Button back = iconButton(R.drawable.ic_browser_back, "タブ一覧に戻る", () -> {
+            ImageButton backBtn = iconButton(R.drawable.ic_browser_back, "タブ一覧に戻る", () -> {
                 dialog[0].dismiss();
                 showTabOverview(mode, null);
             });
-            header.addView(back, new LinearLayout.LayoutParams(dp(48), dp(48)));
+            header.addView(backBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
         }
-        TextView heading = text(headingText, 24, PRIMARY, false);
+        TextView heading = text("", 19, PRIMARY, true);
         heading.setSingleLine(true);
         heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams headingLp = new LinearLayout.LayoutParams(0, -1, 1);
@@ -3142,7 +3402,8 @@ public final class ChromiumTestActivity extends Activity {
         // loads pages, or crosses the current privacy-mode boundary.
         EditText searchInput = new EditText(this);
         searchInput.setSingleLine(true);
-        searchInput.setTextSize(15);
+        searchInput.setGravity(Gravity.CENTER_VERTICAL);
+        searchInput.setTextSize(14);
         searchInput.setTextColor(PRIMARY);
         searchInput.setHintTextColor(SECONDARY);
         searchInput.setHint("タイトル・URL・グループを検索");
@@ -3151,19 +3412,22 @@ public final class ChromiumTestActivity extends Activity {
         searchInput.setInputType(InputType.TYPE_CLASS_TEXT);
         searchInput.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         searchInput.setPadding(dp(14), 0, dp(10), 0);
-        searchInput.setBackground(rounded(TAB_SWITCHER_CARD, 15, Color.TRANSPARENT));
+        searchInput.setBackground(rounded(TAB_SWITCHER_CARD, 16, BORDER));
         searchInput.setVisibility(View.GONE);
-        LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(0, dp(45), 1);
-        searchLp.leftMargin = dp(5);
+        LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(0, dp(44), 1);
+        searchLp.leftMargin = dp(4);
+        searchLp.rightMargin = dp(4);
         header.addView(searchInput, searchLp);
-        Button options = iconButton(R.drawable.ic_browser_menu, "タブ一覧のメニュー", () ->
+        ImageButton options = iconButton(R.drawable.ic_browser_menu, "タブ一覧のメニュー", () ->
             showTabOverviewMenu(dialog[0], mode));
         header.addView(options, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        Button searchToggle = iconButton(R.drawable.ic_browser_search, "タブを検索", () -> {
+        final ImageButton[] searchToggleRef = new ImageButton[1];
+        ImageButton searchToggle = iconButton(R.drawable.ic_browser_search, "タブを検索", () -> {
             boolean open = searchInput.getVisibility() != View.VISIBLE;
             heading.setVisibility(open ? View.GONE : View.VISIBLE);
             options.setVisibility(open ? View.GONE : View.VISIBLE);
             searchInput.setVisibility(open ? View.VISIBLE : View.GONE);
+            searchToggleRef[0].setColorFilter(open ? (privateMode ? PRIVATE_ACCENT : TAB_SWITCHER_ACCENT) : PRIMARY);
             if (open) {
                 searchInput.requestFocus();
                 searchInput.post(() -> {
@@ -3181,8 +3445,9 @@ public final class ChromiumTestActivity extends Activity {
                 if (ime != null) ime.hideSoftInputFromWindow(searchInput.getWindowToken(), 0);
             }
         });
+        searchToggleRef[0] = searchToggle;
         header.addView(searchToggle, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        Button dismiss = iconButton(R.drawable.ic_browser_close, "タブ一覧を閉じる", () ->
+        ImageButton dismiss = iconButton(R.drawable.ic_browser_close, "タブ一覧を閉じる", () ->
             dialog[0].dismiss());
         header.addView(dismiss, new LinearLayout.LayoutParams(dp(48), dp(48)));
         // The current query belongs to this one dialog; switching between
@@ -3192,12 +3457,13 @@ public final class ChromiumTestActivity extends Activity {
             heading.setVisibility(View.GONE);
             options.setVisibility(View.GONE);
             searchInput.setVisibility(View.VISIBLE);
+            searchToggle.setColorFilter(privateMode ? PRIVATE_ACCENT : TAB_SWITCHER_ACCENT);
         }
         TextView resultCount = text("", 12, SECONDARY, false);
-        resultCount.setPadding(dp(17), 0, dp(14), 0);
+        resultCount.setPadding(dp(16), 0, dp(14), 0);
         resultCount.setGravity(Gravity.CENTER_VERTICAL);
         resultCount.setVisibility(View.GONE);
-        page.addView(resultCount, new LinearLayout.LayoutParams(-1, dp(29)));
+        page.addView(resultCount, new LinearLayout.LayoutParams(-1, dp(28)));
 
         FrameLayout body = new FrameLayout(this);
         page.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -3207,11 +3473,11 @@ public final class ChromiumTestActivity extends Activity {
         scroll.setDividerHeight(0);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setClipToPadding(false);
-        scroll.setPadding(dp(14), dp(8), dp(14), dp(90));
+        scroll.setPadding(dp(14), dp(6), dp(14), dp(86));
         body.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
-        TextView empty = text("", 15, SECONDARY, false);
+        TextView empty = text("", 14, SECONDARY, false);
         empty.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        empty.setPadding(dp(12), dp(80), dp(12), dp(80));
+        empty.setPadding(dp(16), dp(72), dp(16), dp(72));
         body.addView(empty, new FrameLayout.LayoutParams(-1, -1));
         scroll.setEmptyView(empty);
         int availableDp = BrowserUiLayout.availableSheetWidthDp(
@@ -3221,8 +3487,8 @@ public final class ChromiumTestActivity extends Activity {
         // Only the platform's visible/recycled rows contain views. All other
         // results remain metadata and never instantiate browser renderers.
         List<OverviewEntry> entries = new ArrayList<>();
-        int cellHeightDp = mode == TAB_VIEW_RECENT ? 80 : previewHeight + 58;
-        int rowHeightPx = dp(cellHeightDp + 12);
+        int cellHeightDp = mode == TAB_VIEW_RECENT ? 76 : previewHeight + 54;
+        int rowHeightPx = dp(cellHeightDp + 10);
         BaseAdapter rowsAdapter = new BaseAdapter() {
             @Override public int getCount() { return (entries.size() + columns - 1) / columns; }
             @Override public Object getItem(int row) { return entries.get(row * columns); }
@@ -3256,8 +3522,30 @@ public final class ChromiumTestActivity extends Activity {
         };
         scroll.setAdapter(rowsAdapter);
         final boolean[] firstRender = {true};
+        final Runnable[] renderGridRef = new Runnable[1];
         Runnable renderGrid = () -> {
             if (destroyed || dialog[0] == null || !dialog[0].isShowing()) return;
+            int normalCount = tabRegistry.countForMode(false);
+            int privateCount = tabRegistry.countForMode(true);
+            Map<String, List<TabRegistry.Tab>> namedGroups = new LinkedHashMap<>();
+            for (TabRegistry.Tab tab : tabRegistry.tabsForMode(privateMode)) {
+                String key = tab.groupKey();
+                if (key != null) namedGroups.computeIfAbsent(key, unused -> new ArrayList<>()).add(tab);
+            }
+            List<TabRegistry.Tab> expandedMembers = namedGroups.get(expandedGroup);
+            if (expandedGroup != null && (expandedMembers == null || expandedMembers.isEmpty())) {
+                dialog[0].dismiss();
+                showTabOverview(mode, null);
+                return;
+            }
+            String headingText = expandedGroup != null
+                ? (expandedMembers == null ? "グループ" : expandedMembers.get(0).group)
+                : mode == TAB_VIEW_PRIVATE ? "非公開タブ (" + privateCount + ")"
+                : mode == TAB_VIEW_GROUPS ? "グループ (" + namedGroups.size() + ")"
+                : mode == TAB_VIEW_RECENT ? "最近閉じたタブ"
+                : "タブ (" + normalCount + ")";
+            heading.setText(headingText);
+
             String query = searchInput.getText().toString();
             boolean searching = !query.trim().isEmpty();
             int oldIndex = scroll.getFirstVisiblePosition() * columns;
@@ -3277,7 +3565,7 @@ public final class ChromiumTestActivity extends Activity {
                     if (!TabSearch.matches(member, query)) continue;
                     entries.add(new OverviewEntry(member.id,
                         () -> makeOverviewTabCard(member, previewHeight, dialog,
-                            mode, expandedGroup, query)));
+                            mode, expandedGroup, query, renderGridRef[0])));
                     if (member == tabRegistry.current()) activePosition = entries.size() - 1;
                 }
             } else if (mode == TAB_VIEW_GROUPS) {
@@ -3295,7 +3583,8 @@ public final class ChromiumTestActivity extends Activity {
                 // rather than hiding a found page inside its 2x2 group collage.
                 for (TabRegistry.Tab tab : tabRegistry.searchForMode(privateMode, query)) {
                     entries.add(new OverviewEntry(tab.id,
-                        () -> makeOverviewTabCard(tab, previewHeight, dialog, mode, null, query)));
+                        () -> makeOverviewTabCard(tab, previewHeight, dialog, mode, null, query,
+                            renderGridRef[0])));
                     if (tab == tabRegistry.current()) activePosition = entries.size() - 1;
                 }
             } else {
@@ -3315,17 +3604,18 @@ public final class ChromiumTestActivity extends Activity {
                         }
                     } else {
                         entries.add(new OverviewEntry(tab.id,
-                            () -> makeOverviewTabCard(tab, previewHeight, dialog, mode, null, query)));
+                            () -> makeOverviewTabCard(tab, previewHeight, dialog, mode, null, query,
+                                renderGridRef[0])));
                         if (tab == tabRegistry.current()) activePosition = entries.size() - 1;
                     }
                 }
             }
             resultCount.setVisibility(searching ? View.VISIBLE : View.GONE);
             if (searching) resultCount.setText("検索結果 " + entries.size() + "件");
-            empty.setText(searching ? "一致するタブがないよ"
-                : mode == TAB_VIEW_PRIVATE ? "非公開タブはまだないよ"
-                : mode == TAB_VIEW_GROUPS ? "作成したタブグループがここに表示されるよ"
-                : mode == TAB_VIEW_RECENT ? "最近閉じたタブはないよ" : "タブはまだないよ");
+            empty.setText(searching ? "一致するタブがありません"
+                : mode == TAB_VIEW_PRIVATE ? "非公開タブはまだありません"
+                : mode == TAB_VIEW_GROUPS ? "作成したタブグループがここに表示されます"
+                : mode == TAB_VIEW_RECENT ? "最近閉じたタブはありません" : "タブはまだありません");
             int anchorPosition = -1;
             if (anchor != null) {
                 for (int i = 0; i < entries.size(); i++) {
@@ -3339,6 +3629,7 @@ public final class ChromiumTestActivity extends Activity {
             if (!entries.isEmpty()) scroll.setSelectionFromTop(Math.max(0, target) / columns,
                 anchorPosition >= 0 ? oldOffset : 0);
         };
+        renderGridRef[0] = renderGrid;
         // 100ms debounce keeps large metadata filters off every keystroke.
         Runnable debounceGrid = () -> {
             if (dialog[0] != null && dialog[0].isShowing()) renderGrid.run();
@@ -3352,26 +3643,30 @@ public final class ChromiumTestActivity extends Activity {
             }
         });
         if (mode != TAB_VIEW_RECENT) {
-            Button add = iconButton(R.drawable.ic_browser_plus,
+            int fabFill = privateMode ? PRIVATE_ACCENT : TAB_SWITCHER_ACCENT;
+            ImageButton add = iconButton(R.drawable.ic_browser_plus, CANVAS, 16,
                 privateMode ? "新しい非公開タブ" : "新しいタブ", () -> {
                     dialog[0].dismiss();
                     createTab("about:blank", privateMode);
                 });
-            add.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF),
-                rounded(TAB_SWITCHER_ACCENT, 36, Color.TRANSPARENT), null));
+            add.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33000000),
+                rounded(fabFill, 28, Color.TRANSPARENT), null));
             add.setOnLongClickListener(v -> {
                 showTabOverviewMenu(dialog[0], mode);
                 return true;
             });
             add.setElevation(dp(8));
             FrameLayout.LayoutParams fab = new FrameLayout.LayoutParams(
-                dp(62), dp(62), Gravity.END | Gravity.BOTTOM);
+                dp(56), dp(56), Gravity.END | Gravity.BOTTOM);
             fab.rightMargin = dp(18);
-            fab.bottomMargin = dp(18);
+            fab.bottomMargin = dp(16);
             body.addView(add, fab);
         }
+        View bottomDivider = new View(this);
+        bottomDivider.setBackgroundColor(BORDER);
+        page.addView(bottomDivider, new LinearLayout.LayoutParams(-1, dp(1)));
         page.addView(makeTabOverviewBottomBar(dialog, mode),
-            new LinearLayout.LayoutParams(-1, dp(66)));
+            new LinearLayout.LayoutParams(-1, dp(64)));
         dialog[0] = fullScreenTabsDialog(page);
         Window screenWindow = dialog[0].getWindow();
         if (screenWindow != null) {
@@ -3385,7 +3680,7 @@ public final class ChromiumTestActivity extends Activity {
     private LinearLayout makeTabOverviewBottomBar(Dialog[] dialog, int mode) {
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(6), dp(4), dp(6), dp(5));
+        bar.setPadding(dp(6), dp(4), dp(6), dp(4));
         bar.setBackgroundColor(SURFACE);
         int[] icons = {R.drawable.ic_browser_tabs, R.drawable.ic_browser_lock,
             R.drawable.ic_browser_layers, R.drawable.ic_browser_history};
@@ -3395,15 +3690,19 @@ public final class ChromiumTestActivity extends Activity {
             LinearLayout item = new LinearLayout(this);
             item.setOrientation(LinearLayout.VERTICAL);
             item.setGravity(Gravity.CENTER);
-            int foreground = mode == index ? TAB_SWITCHER_ACCENT : SECONDARY;
+            item.setBackground(new RippleDrawable(ColorStateList.valueOf(0x20FFFFFF),
+                rounded(Color.TRANSPARENT, 12, Color.TRANSPARENT), null));
+            int activeTint = index == TAB_VIEW_PRIVATE ? PRIVATE_ACCENT : TAB_SWITCHER_ACCENT;
+            int foreground = mode == index ? activeTint : SECONDARY;
             ImageView symbol = iconView(icons[index], foreground);
-            symbol.setPadding(dp(6), dp(5), dp(6), dp(3));
-            item.addView(symbol, new LinearLayout.LayoutParams(dp(39), dp(35)));
+            symbol.setPadding(dp(6), dp(4), dp(6), dp(2));
+            item.addView(symbol, new LinearLayout.LayoutParams(dp(36), dp(32)));
             TextView caption = text(labels[index], 10, foreground, mode == index);
             caption.setGravity(Gravity.CENTER);
             item.addView(caption, new LinearLayout.LayoutParams(-1, dp(18)));
             item.setContentDescription(labels[index] + "タブ画面");
             item.setOnClickListener(v -> {
+                if (destination == mode) return;
                 dialog[0].dismiss();
                 showTabOverview(destination, null);
             });
@@ -3412,14 +3711,33 @@ public final class ChromiumTestActivity extends Activity {
         return bar;
     }
 
-    /** A compact site identity, never a network-dependent favicon download. */
-    private TextView overviewIdentity(String title, boolean privateMode) {
-        String visible = title == null || title.isEmpty() ? "?" : title.substring(0, 1);
-        TextView identity = text(privateMode ? "◈" : visible, 15, PRIMARY, true);
+    /** A compact site identity badge, never a network-dependent favicon download. */
+    private View overviewIdentity(TabRegistry.Tab tab) {
+        if (tab.privateMode) {
+            ImageView badge = iconView(R.drawable.ic_browser_lock, PRIVATE_ACCENT);
+            badge.setPadding(dp(5), dp(5), dp(5), dp(5));
+            badge.setBackground(rounded(PRIVATE_SURFACE, 7, Color.TRANSPARENT));
+            badge.setContentDescription("非公開");
+            return badge;
+        }
+        if (tab.startupHome) {
+            ImageView badge = iconView(R.drawable.ic_browser_home, ACCENT);
+            badge.setPadding(dp(5), dp(5), dp(5), dp(5));
+            badge.setBackground(rounded(Color.rgb(58, 69, 89), 7, Color.TRANSPARENT));
+            badge.setContentDescription("ホーム");
+            return badge;
+        }
+        String label = tab.displayTitle();
+        String host = SiteBlockPolicy.hostOf(tab.url);
+        String source = (label != null && !label.isBlank() && !"新しいタブ".equals(label))
+            ? label : (host == null ? label : (host.startsWith("www.") ? host.substring(4) : host));
+        String visible = source == null || source.isEmpty() ? "?"
+            : source.substring(0, 1).toUpperCase(java.util.Locale.ROOT);
+        TextView identity = text(visible, 13, PRIMARY, true);
         identity.setGravity(Gravity.CENTER);
-        identity.setBackground(rounded(privateMode ? Color.rgb(70, 76, 91)
-            : Color.rgb(69, 82, 104), 8, Color.TRANSPARENT));
-        identity.setContentDescription(privateMode ? "非公開" : "サイトアイコン");
+        identity.setIncludeFontPadding(false);
+        identity.setBackground(rounded(Color.rgb(69, 82, 104), 7, Color.TRANSPARENT));
+        identity.setContentDescription("サイトアイコン");
         return identity;
     }
 
@@ -3441,20 +3759,26 @@ public final class ChromiumTestActivity extends Activity {
             LinearLayout empty = new LinearLayout(this);
             empty.setOrientation(LinearLayout.VERTICAL);
             empty.setGravity(Gravity.CENTER);
-            ImageView icon = iconView(tab.privateMode ? R.drawable.ic_browser_lock
-                : "about:blank".equals(tab.url) ? R.drawable.ic_browser_plus
-                : R.drawable.ic_browser_globe, SECONDARY);
-            empty.addView(icon, new LinearLayout.LayoutParams(dp(43), dp(43)));
+            int fallbackIcon = tab.privateMode ? R.drawable.ic_browser_lock
+                : tab.startupHome ? R.drawable.ic_browser_home
+                : "about:blank".equals(tab.url)
+                    ? (compact ? R.drawable.ic_browser_tabs : R.drawable.ic_browser_plus)
+                : R.drawable.ic_browser_globe;
+            int iconTint = tab.privateMode ? PRIVATE_ACCENT : SECONDARY;
+            ImageView icon = iconView(fallbackIcon, iconTint);
+            int iconSize = compact ? dp(30) : dp(40);
+            empty.addView(icon, new LinearLayout.LayoutParams(iconSize, iconSize));
             if (!compact) {
                 String host = SiteBlockPolicy.hostOf(tab.url);
                 TextView label = text(tab.privateMode ? "非公開"
+                    : tab.startupHome ? "ホーム"
                     : "about:blank".equals(tab.url) ? "新しいタブ"
                     : host == null ? "プレビューなし" : host,
                     11, SECONDARY, false);
                 label.setSingleLine(true);
                 label.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 label.setGravity(Gravity.CENTER);
-                empty.addView(label, new LinearLayout.LayoutParams(-1, dp(27)));
+                empty.addView(label, new LinearLayout.LayoutParams(-1, dp(24)));
             }
             empty.setTag("velocity-tab-preview-fallback");
             surface.addView(empty, new FrameLayout.LayoutParams(-1, -1));
@@ -3468,37 +3792,37 @@ public final class ChromiumTestActivity extends Activity {
 
     private View makeOverviewTabCard(TabRegistry.Tab tab, int previewHeight,
                                      Dialog[] dialog, int mode, String expandedGroup,
-                                     String searchQuery) {
+                                     String searchQuery, Runnable refreshGrid) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(5), dp(5), dp(5), dp(5));
-        card.setBackground(rounded(TAB_SWITCHER_CARD, 19,
-            tab == tabRegistry.current() ? TAB_SWITCHER_ACCENT : Color.TRANSPARENT));
+        card.setPadding(dp(6), dp(2), dp(6), dp(6));
+        int activeStroke = tab.privateMode ? PRIVATE_ACCENT : TAB_SWITCHER_ACCENT;
+        card.setBackground(roundedStroke(TAB_SWITCHER_CARD, 16,
+            tab == tabRegistry.current() ? activeStroke : Color.TRANSPARENT, dpF(1.5f)));
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        card.addView(header, new LinearLayout.LayoutParams(-1, dp(48)));
-        String site = SiteBlockPolicy.hostOf(tab.url);
-        TextView identity = overviewIdentity(site == null ? tab.displayTitle() : site,
-            tab.privateMode);
-        header.addView(identity, new LinearLayout.LayoutParams(dp(29), dp(29)));
+        card.addView(header, new LinearLayout.LayoutParams(-1, dp(44)));
+        View identity = overviewIdentity(tab);
+        header.addView(identity, new LinearLayout.LayoutParams(dp(24), dp(24)));
         // In search results a group is flattened, so keep its identity visible.
         String cardTitle = (tab.pinned ? "📌 " : "") + tab.displayTitle();
         if (searchQuery != null && !searchQuery.trim().isEmpty()
                 && tab.group != null && !tab.group.isEmpty()) {
             cardTitle += " · " + tab.group;
         }
-        TextView name = text(cardTitle, 13, PRIMARY, false);
+        TextView name = text(cardTitle, 12, PRIMARY, false);
         name.setSingleLine(true);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams nameSize = new LinearLayout.LayoutParams(0, -1, 1);
-        nameSize.leftMargin = dp(7);
+        nameSize.leftMargin = dp(6);
         header.addView(name, nameSize);
-        Button close = iconButton(R.drawable.ic_browser_close, "タブを閉じる", () -> {
-            dialog[0].dismiss();
+        ImageButton close = iconButton(R.drawable.ic_browser_close, SECONDARY, 15, "タブを閉じる", () -> {
             closeTabDirect(tab.id);
-            showTabOverview(mode, expandedGroup, searchQuery);
+            if (refreshGrid != null) refreshGrid.run();
         });
-        header.addView(close, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(dp(44), dp(44));
+        closeLp.rightMargin = -dp(4);
+        header.addView(close, closeLp);
         FrameLayout preview = makeOverviewPreview(tab, false);
         LinearLayout.LayoutParams previewLp = new LinearLayout.LayoutParams(-1, dp(previewHeight));
         card.addView(preview, previewLp);
@@ -3542,26 +3866,32 @@ public final class ChromiumTestActivity extends Activity {
                                        int previewHeight, Dialog[] dialog, int mode) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(5), dp(5), dp(5), dp(5));
-        card.setBackground(rounded(TAB_SWITCHER_CARD, 19, Color.TRANSPARENT));
+        card.setPadding(dp(6), dp(2), dp(6), dp(6));
+        boolean activeGroup = members.contains(tabRegistry.current());
+        card.setBackground(roundedStroke(TAB_SWITCHER_CARD, 16,
+            activeGroup ? TAB_SWITCHER_ACCENT : Color.TRANSPARENT, dpF(1.5f)));
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        card.addView(header, new LinearLayout.LayoutParams(-1, dp(48)));
-        TextView identity = overviewIdentity("▣", false);
-        identity.setBackground(rounded(Color.rgb(71, 99, 143), 10, Color.TRANSPARENT));
-        header.addView(identity, new LinearLayout.LayoutParams(dp(29), dp(29)));
-        TextView title = text(name + " · " + members.size(), 13, PRIMARY, false);
+        card.addView(header, new LinearLayout.LayoutParams(-1, dp(44)));
+        ImageView identity = iconView(R.drawable.ic_browser_layers, ACCENT);
+        identity.setPadding(dp(5), dp(5), dp(5), dp(5));
+        identity.setBackground(rounded(Color.rgb(58, 76, 108), 7, Color.TRANSPARENT));
+        identity.setContentDescription("グループアイコン");
+        header.addView(identity, new LinearLayout.LayoutParams(dp(24), dp(24)));
+        TextView title = text(name + " · " + members.size(), 12, PRIMARY, false);
         title.setSingleLine(true);
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, -1, 1);
-        titleLp.leftMargin = dp(7);
+        titleLp.leftMargin = dp(6);
         header.addView(title, titleLp);
-        Button menu = iconButton(R.drawable.ic_browser_menu,
+        ImageButton menu = iconButton(R.drawable.ic_browser_menu, SECONDARY, 14,
             name + "のグループ設定", () -> {
                 dialog[0].dismiss();
                 showTabGroupOptions(key, name, members, mode);
             });
-        header.addView(menu, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        LinearLayout.LayoutParams menuLp = new LinearLayout.LayoutParams(dp(44), dp(44));
+        menuLp.rightMargin = -dp(4);
+        header.addView(menu, menuLp);
         LinearLayout mosaic = new LinearLayout(this);
         mosaic.setOrientation(LinearLayout.VERTICAL);
         card.addView(mosaic, new LinearLayout.LayoutParams(-1, dp(previewHeight)));
@@ -3574,7 +3904,7 @@ public final class ChromiumTestActivity extends Activity {
                 int position = row * 2 + col;
                 View tile;
                 if (position == 3 && members.size() > 4) {
-                    TextView more = text("+" + (members.size() - 3), 20, PRIMARY, false);
+                    TextView more = text("+" + (members.size() - 3), 18, PRIMARY, true);
                     more.setGravity(Gravity.CENTER);
                     more.setBackground(rounded(TAB_SWITCHER_PREVIEW, 7,
                         Color.TRANSPARENT));
@@ -3619,7 +3949,7 @@ public final class ChromiumTestActivity extends Activity {
                         input.setSingleLine(true);
                         input.setText(groupName);
                         new AlertDialog.Builder(this).setTitle("グループ名を変更")
-                            .setView(input).setPositiveButton("保存", (d, which) -> {
+                            .setView(paddedDialogField(input)).setPositiveButton("保存", (d, which) -> {
                                 String next = input.getText().toString().trim();
                                 if (next.isEmpty()) return;
                                 tabRegistry.renameGroup(groupId, mode == TAB_VIEW_PRIVATE, next);
@@ -3628,8 +3958,8 @@ public final class ChromiumTestActivity extends Activity {
                             }).setNegativeButton("キャンセル", (d, which) ->
                                 showTabOverview(mode, null)).show();
                     } else {
-                        new AlertDialog.Builder(this).setTitle("グループを解除する？")
-                            .setMessage("タブは閉じず、そのまま一覧に戻すよ。")
+                        new AlertDialog.Builder(this).setTitle("グループを解除しますか？")
+                            .setMessage("タブは閉じず、そのまま一覧に戻します。")
                             .setNegativeButton("キャンセル", (d, which) ->
                                 showTabOverview(mode, null))
                             .setPositiveButton("解除", (d, which) -> {
@@ -3647,12 +3977,14 @@ public final class ChromiumTestActivity extends Activity {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.HORIZONTAL);
         card.setGravity(Gravity.CENTER_VERTICAL);
-        card.setPadding(dp(10), dp(12), dp(10), dp(12));
-        card.setBackground(rounded(TAB_SWITCHER_CARD, 15, Color.TRANSPARENT));
+        card.setPadding(dp(10), dp(10), dp(10), dp(10));
+        card.setBackground(new RippleDrawable(ColorStateList.valueOf(0x20FFFFFF),
+            rounded(TAB_SWITCHER_CARD, 14, Color.TRANSPARENT), null));
         ImageView icon = iconView(R.drawable.ic_browser_globe, SECONDARY);
-        card.addView(icon, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        card.addView(icon, new LinearLayout.LayoutParams(dp(38), dp(38)));
         LinearLayout labels = new LinearLayout(this);
         labels.setOrientation(LinearLayout.VERTICAL);
+        labels.setPadding(dp(6), 0, 0, 0);
         TextView title = text(closed.displayTitle(), 14, PRIMARY, true);
         title.setSingleLine(true);
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -3674,7 +4006,7 @@ public final class ChromiumTestActivity extends Activity {
     private void showTabOverviewMenu(Dialog dialog, int mode) {
         new AlertDialog.Builder(this).setTitle("タブの操作")
             .setItems(new String[]{"新しい通常タブ", "新しい非公開タブ",
-                "現在のタブをグループに追加", "この一覧のタブを全て閉じる"},
+                "現在のタブをグループに追加", "この一覧のタブをすべて閉じる"},
                 (d, option) -> {
                     if (option == 0 || option == 1) {
                         dialog.dismiss();
@@ -3690,7 +4022,7 @@ public final class ChromiumTestActivity extends Activity {
                         List<TabRegistry.Tab> candidates = new ArrayList<>(
                             tabRegistry.tabsForMode(privateMode));
                         if (mode == TAB_VIEW_GROUPS || mode == TAB_VIEW_RECENT) {
-                            Toast.makeText(this, "通常か非公開の一覧で実行してね",
+                            Toast.makeText(this, "通常または非公開の一覧で実行してください",
                                 Toast.LENGTH_SHORT).show();
                             return;
                         }
@@ -3699,7 +4031,7 @@ public final class ChromiumTestActivity extends Activity {
                             Toast.makeText(this, "閉じるタブがありません", Toast.LENGTH_SHORT).show();
                             return;
                         }
-                        new AlertDialog.Builder(this).setTitle("全タブを閉じる？")
+                        new AlertDialog.Builder(this).setTitle("すべてのタブを閉じますか？")
                             .setMessage(candidates.size() + "件の" +
                                 (privateMode ? "非公開" : "通常") +
                                 "タブを閉じます。ホームと固定タブは残します。")
@@ -3741,7 +4073,7 @@ public final class ChromiumTestActivity extends Activity {
                     name.setSingleLine(true);
                     name.setHint("グループ名");
                     new AlertDialog.Builder(this).setTitle("新しいグループ")
-                        .setView(name).setPositiveButton("作成", (d, w) -> {
+                        .setView(paddedDialogField(name)).setPositiveButton("作成", (d, w) -> {
                             String value = name.getText().toString().trim();
                             if (tabRegistry.createGroup(tab, value)) {
                                 saveRegularTabs();
@@ -3884,12 +4216,14 @@ public final class ChromiumTestActivity extends Activity {
         if (undoTimeout != null) mainHandler.removeCallbacks(undoTimeout);
         if (undoPopup != null) undoPopup.dismiss();
 
+        FrameLayout wrapper = new FrameLayout(this);
+        wrapper.setPadding(dp(12), 0, dp(12), 0);
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(18), dp(6), dp(13), dp(6));
+        bar.setPadding(dp(16), dp(4), dp(8), dp(4));
         bar.setBackground(rounded(ELEVATED, 16, BORDER));
-        TextView message = text(entries.size() == 1 ? "タブを閉じた"
-            : entries.size() + "件のタブを閉じた", 14, PRIMARY, false);
+        TextView message = text(entries.size() == 1 ? "タブを閉じました"
+            : entries.size() + "件のタブを閉じました", 14, PRIMARY, false);
         bar.addView(message, new LinearLayout.LayoutParams(0, -1, 1));
         Button undo = makeButton("元に戻す", "閉じたタブを復元する", () -> {
             if (undoPopup != null) undoPopup.dismiss();
@@ -3899,15 +4233,16 @@ public final class ChromiumTestActivity extends Activity {
         });
         undo.setTextSize(14);
         undo.setTextColor(ACCENT);
-        bar.addView(undo, new LinearLayout.LayoutParams(dp(95), -1));
-        PopupWindow popup = new PopupWindow(bar, -1, dp(58), false);
+        bar.addView(undo, new LinearLayout.LayoutParams(-2, dp(48)));
+        wrapper.addView(bar, new FrameLayout.LayoutParams(-1, dp(54)));
+        PopupWindow popup = new PopupWindow(wrapper, -1, dp(56), false);
         popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         popup.setElevation(dp(8));
         undoPopup = popup;
         browserRoot.post(() -> {
             if (destroyed || undoPopup != popup) return;
-            popup.showAtLocation(browserRoot, Gravity.BOTTOM, dp(12),
-                browserFooter.getHeight() + dp(9));
+            int yOffset = addressBarAtBottom() ? browserFooter.getHeight() + dp(8) : dp(16);
+            popup.showAtLocation(browserRoot, Gravity.BOTTOM, 0, yOffset);
         });
         undoTimeout = () -> {
             if (undoPopup == popup) {
@@ -3928,23 +4263,30 @@ public final class ChromiumTestActivity extends Activity {
         EditText query = new EditText(this);
         findQuery = query;
         query.setSingleLine(true);
+        query.setGravity(Gravity.CENTER_VERTICAL);
         query.setHint("ページ内検索");
         query.setTextColor(PRIMARY);
         query.setHintTextColor(SECONDARY);
-        query.setTextSize(16);
+        query.setTextSize(14);
+        query.setPadding(dp(12), 0, dp(10), 0);
+        query.setBackground(rounded(ELEVATED, 12, BORDER));
         query.setSaveEnabled(false);
         query.setInputType(InputType.TYPE_CLASS_TEXT);
         query.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_EXTRACT_UI
             | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
-        header.addView(query, new LinearLayout.LayoutParams(0, dp(48), 1));
+        LinearLayout.LayoutParams queryLp = new LinearLayout.LayoutParams(0, dp(42), 1);
+        queryLp.rightMargin = dp(4);
+        header.addView(query, queryLp);
         findCount = text("", 12, SECONDARY, false);
         findCount.setSingleLine(true);
         findCount.setGravity(Gravity.CENTER);
         findCount.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        header.addView(findCount, new LinearLayout.LayoutParams(dp(62), dp(48)));
+        header.addView(findCount, new LinearLayout.LayoutParams(dp(56), dp(48)));
         addFindButton(header, "‹", "前の一致へ", () -> runPageFind(false, true));
         addFindButton(header, "›", "次の一致へ", () -> runPageFind(true, true));
-        addFindButton(header, "×", "ページ内検索を閉じる", this::closePageFind);
+        ImageButton closeFind = iconButton(R.drawable.ic_browser_close, PRIMARY, 14,
+            "ページ内検索を閉じる", this::closePageFind);
+        header.addView(closeFind, new LinearLayout.LayoutParams(dp(48), dp(48)));
         query.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
@@ -3968,7 +4310,7 @@ public final class ChromiumTestActivity extends Activity {
 
     private void addFindButton(LinearLayout header, String glyph, String label, Runnable action) {
         Button button = makeButton(glyph, label, action);
-        button.setTextSize(20);
+        button.setTextSize(22);
         button.setMinWidth(0);
         button.setMinimumWidth(0);
         button.setPadding(0, 0, 0, 0);
@@ -3980,6 +4322,7 @@ public final class ChromiumTestActivity extends Activity {
         if (findBrowser != null && findBrowser != engine) closePageFind();
         findBrowser = engine;
         browserHeader.setVisibility(View.VISIBLE);
+        browserRoot.post(this::positionActiveExternalSurface);
         findQuery.requestFocus();
         findQuery.selectAll();
         findQuery.post(() -> {
@@ -4023,6 +4366,7 @@ public final class ChromiumTestActivity extends Activity {
         findQuery.setText("");
         findCount.setText("");
         browserHeader.setVisibility(View.GONE);
+        browserRoot.post(this::positionActiveExternalSurface);
     }
 
     private boolean isFastAttachEnabled() {
@@ -4036,8 +4380,8 @@ public final class ChromiumTestActivity extends Activity {
         boolean enabled = !isFastAttachEnabled();
         prefs.edit().putBoolean(StartupModePolicy.KEY_FAST_ATTACH, enabled).apply();
         Toast.makeText(this, enabled
-            ? "高速起動の実験モードを有効化。次回の起動から適用します。起動できなければ診断画面で解除。"
-            : "通常の安全な起動方法に戻します。次回の起動から適用します。",
+            ? "高速起動の実験モードを有効にしました。次回起動から適用されます。"
+            : "通常の起動方法に戻しました。次回起動から適用されます。",
             Toast.LENGTH_LONG).show();
     }
 
@@ -4059,21 +4403,30 @@ public final class ChromiumTestActivity extends Activity {
      * doesn't have to scroll past implementation details to find Settings.
      */
     private void showMenu() {
+        TabRegistry.Tab current = tabRegistry.current();
+        boolean hasWebPage = current != null && !current.startupHome
+            && current.url != null && !"about:blank".equals(current.url);
+        boolean canShare = hasWebPage && isPersistable(current.url);
+        boolean canBookmark = hasWebPage && !current.privateMode;
+        boolean canForward = engine != null && current != null && !current.startupHome
+            && current.canGoForward;
+
         LinearLayout panel = sheetPanel();
         final Dialog[] dialog = new Dialog[1];
         LinearLayout heading = new LinearLayout(this);
         heading.setGravity(Gravity.CENTER_VERTICAL);
-        heading.setPadding(dp(5), 0, dp(5), dp(8));
-        panel.addView(heading, new LinearLayout.LayoutParams(-1, dp(49)));
-        TextView title = text("Velocity", 21, PRIMARY, true);
+        heading.setPadding(dp(6), 0, dp(6), dp(6));
+        panel.addView(heading, new LinearLayout.LayoutParams(-1, dp(42)));
+        TextView title = text("Velocity", 20, PRIMARY, true);
         heading.addView(title, new LinearLayout.LayoutParams(0, -1, 1));
-        TextView hint = text("ブラウザメニュー", 11, SECONDARY, false);
+        TextView hint = text(current != null && current.privateMode ? "非公開モード" : "ブラウザメニュー",
+            11, current != null && current.privateMode ? PRIVATE_ACCENT : SECONDARY, false);
         heading.addView(hint, new LinearLayout.LayoutParams(-2, -1));
 
         LinearLayout shortcuts = new LinearLayout(this);
         shortcuts.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams shortcutsLp = new LinearLayout.LayoutParams(-1, dp(75));
-        shortcutsLp.bottomMargin = dp(10);
+        LinearLayout.LayoutParams shortcutsLp = new LinearLayout.LayoutParams(-1, dp(72));
+        shortcutsLp.bottomMargin = dp(8);
         panel.addView(shortcuts, shortcutsLp);
         int[] quickIcons = {
             R.drawable.ic_browser_forward, R.drawable.ic_browser_refresh,
@@ -4081,34 +4434,43 @@ public final class ChromiumTestActivity extends Activity {
             R.drawable.ic_browser_home
         };
         String[] quickNames = {"進む", "更新", "新規", "共有", "ホーム"};
+        boolean[] quickEnabled = { canForward, hasWebPage && engine != null, true, canShare, true };
         Runnable[] quickActions = {
             () -> {
                 TabRegistry.Tab active = tabRegistry.current();
                 if (engine != null && active != null && active.canGoForward) engine.goForward();
             },
-            () -> { if (engine != null) engine.reload(); },
+            () -> { if (engine != null && hasWebPage) engine.reload(); },
             () -> createTab("about:blank", false),
             this::shareCurrentPage,
             this::goHome
         };
         for (int i = 0; i < quickIcons.length; i++) {
             final int index = i;
+            boolean enabled = quickEnabled[i];
             LinearLayout action = new LinearLayout(this);
             action.setOrientation(LinearLayout.VERTICAL);
             action.setGravity(Gravity.CENTER);
+            action.setBackground(new RippleDrawable(ColorStateList.valueOf(0x20FFFFFF),
+                rounded(Color.TRANSPARENT, 14, Color.TRANSPARENT), null));
             int tint = i == 2 ? ACCENT : PRIMARY;
             ImageView icon = iconView(quickIcons[i], tint);
+            icon.setPadding(dp(10), dp(10), dp(10), dp(10));
             icon.setBackground(rounded(ELEVATED, 21, Color.TRANSPARENT));
-            action.addView(icon, new LinearLayout.LayoutParams(dp(43), dp(43)));
+            action.addView(icon, new LinearLayout.LayoutParams(dp(42), dp(42)));
             TextView label = text(quickNames[i], 11, SECONDARY, false);
             label.setGravity(Gravity.CENTER);
-            action.addView(label, new LinearLayout.LayoutParams(-1, dp(24)));
+            action.addView(label, new LinearLayout.LayoutParams(-1, dp(22)));
+            action.setAlpha(enabled ? 1f : 0.35f);
+            action.setEnabled(enabled);
             shortcuts.addView(action, new LinearLayout.LayoutParams(0, -1, 1));
             action.setContentDescription(quickNames[i]);
-            action.setOnClickListener(v -> {
-                dialog[0].dismiss();
-                quickActions[index].run();
-            });
+            if (enabled) {
+                action.setOnClickListener(v -> {
+                    dialog[0].dismiss();
+                    quickActions[index].run();
+                });
+            }
         }
         View divider = new View(this);
         divider.setBackgroundColor(BORDER);
@@ -4134,7 +4496,7 @@ public final class ChromiumTestActivity extends Activity {
             showTabOverview(TAB_VIEW_GROUPS, null);
         });
         menuSection(items, "ページ");
-        addMenuItem(items, R.drawable.ic_browser_search, "ページ内検索", null, () -> {
+        addMenuItem(items, R.drawable.ic_browser_search, "ページ内検索", null, hasWebPage, () -> {
             dialog[0].dismiss();
             findInPage();
         });
@@ -4145,29 +4507,28 @@ public final class ChromiumTestActivity extends Activity {
                 if (engine != null) engine.startDownload(pdfTab.url);
             });
         }
-        TabRegistry.Tab current = tabRegistry.current();
         boolean isCurrentBookmarked = current != null && bookmarkStore.isBookmarked(current.url);
-        addMenuItem(items, R.drawable.ic_browser_speed,
-            isCurrentBookmarked ? "ブックマークを解除" : "ブックマークに追加", null, () -> {
+        addMenuItem(items, R.drawable.ic_browser_bookmark,
+            isCurrentBookmarked ? "ブックマークを解除" : "ブックマークに追加", null, canBookmark, () -> {
                 dialog[0].dismiss();
                 toggleBookmarkCurrent();
             });
-        addMenuItem(items, R.drawable.ic_browser_speed, "ブックマーク一覧", null, () -> {
+        addMenuItem(items, R.drawable.ic_browser_bookmark, "ブックマーク一覧", null, () -> {
             dialog[0].dismiss();
             showBookmarks();
         });
         if (current == null || !current.privateMode) {
             if (current != null && ReadingList.supports(current.url)) {
-                addMenuItem(items, R.drawable.ic_browser_globe, "本文だけ読む", null, () -> {
+                addMenuItem(items, R.drawable.ic_browser_reader, "本文だけ読む", null, () -> {
                     dialog[0].dismiss();
                     showReaderText();
                 });
-                addMenuItem(items, R.drawable.ic_browser_speed, "読書リストに追加", null, () -> {
+                addMenuItem(items, R.drawable.ic_browser_book, "読書リストに追加", null, () -> {
                     dialog[0].dismiss();
                     addPageToReadingList();
                 });
             }
-            addMenuItem(items, R.drawable.ic_browser_history, "読書リスト", null, () -> {
+            addMenuItem(items, R.drawable.ic_browser_book, "読書リスト", null, () -> {
                 dialog[0].dismiss();
                 showReadingList();
             });
@@ -4178,18 +4539,19 @@ public final class ChromiumTestActivity extends Activity {
         });
         boolean desktop = current != null && current.desktopMode;
         addMenuItem(items, R.drawable.ic_browser_globe, "PC版サイト",
-            desktop ? "ON" : "OFF", () -> {
+            desktop ? "ON" : "OFF", hasWebPage, () -> {
                 dialog[0].dismiss();
                 toggleDesktopMode();
             });
-        addMenuItem(items, R.drawable.ic_browser_share, "URLをコピー", null, () -> {
+        addMenuItem(items, R.drawable.ic_browser_copy, "URLをコピー", null, canShare, () -> {
             dialog[0].dismiss();
             copyCurrentPageUrl();
         });
-        addMenuItem(items, R.drawable.ic_browser_search, "表示倍率を変更", null, () -> {
-            dialog[0].dismiss();
-            showPageZoom();
-        });
+        addMenuItem(items, R.drawable.ic_browser_zoom, "表示倍率を変更",
+            hasWebPage ? formatZoomLabel(current.zoomLevel) : null, hasWebPage, () -> {
+                dialog[0].dismiss();
+                showPageZoom();
+            });
         menuSection(items, "ファイル");
         addMenuItem(items, R.drawable.ic_browser_download, "ダウンロード", null, () -> {
             dialog[0].dismiss();
@@ -4210,48 +4572,69 @@ public final class ChromiumTestActivity extends Activity {
 
     private void menuSection(LinearLayout items, String label) {
         TextView title = text(label, 12, ACCENT, true);
-        title.setPadding(dp(9), dp(8), dp(4), 0);
-        items.addView(title, new LinearLayout.LayoutParams(-1, dp(30)));
+        title.setPadding(dp(8), dp(8), dp(4), dp(2));
+        items.addView(title, new LinearLayout.LayoutParams(-1, dp(28)));
     }
 
     private void addMenuItem(LinearLayout items, int iconRes, String name,
                              String state, Runnable click) {
+        addMenuItem(items, iconRes, name, state, true, click);
+    }
+
+    private void addMenuItem(LinearLayout items, int iconRes, String name,
+                             String state, boolean enabled, Runnable click) {
         LinearLayout item = new LinearLayout(this);
         item.setGravity(Gravity.CENTER_VERTICAL);
-        item.setPadding(dp(5), 0, dp(7), 0);
-        items.addView(item, new LinearLayout.LayoutParams(-1, dp(50)));
+        item.setPadding(dp(4), 0, dp(8), 0);
+        items.addView(item, new LinearLayout.LayoutParams(-1, dp(48)));
         item.addView(iconView(iconRes, SECONDARY),
-            new LinearLayout.LayoutParams(dp(40), dp(40)));
+            new LinearLayout.LayoutParams(dp(38), dp(38)));
         TextView title = text(name, 14, PRIMARY, false);
+        title.setSingleLine(true);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams titleSize = new LinearLayout.LayoutParams(0, -1, 1);
-        titleSize.leftMargin = dp(7);
+        titleSize.leftMargin = dp(8);
         item.addView(title, titleSize);
-        if (state != null) item.addView(text(state, 12, ACCENT, true),
-            new LinearLayout.LayoutParams(-2, -1));
+        if (state != null) {
+            TextView badge = text(state, 12, ACCENT, true);
+            badge.setPadding(dp(8), 0, 0, 0);
+            item.addView(badge, new LinearLayout.LayoutParams(-2, -1));
+        }
         item.setContentDescription(name + (state == null ? "" : " " + state));
+        item.setAlpha(enabled ? 1f : 0.38f);
+        item.setEnabled(enabled);
         item.setBackground(new RippleDrawable(ColorStateList.valueOf(0x20FFFFFF),
             rounded(SURFACE, 11, Color.TRANSPARENT), null));
-        item.setOnClickListener(v -> click.run());
+        if (enabled) item.setOnClickListener(v -> click.run());
     }
 
     private void showAdvancedMenu() {
         LinearLayout panel = sheetPanel();
+        final Dialog[] dialog = new Dialog[1];
+        LinearLayout heading = new LinearLayout(this);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        heading.setPadding(dp(8), dp(2), dp(2), dp(6));
+        panel.addView(heading, new LinearLayout.LayoutParams(-1, dp(52)));
         TextView title = text("詳細ツール", 20, PRIMARY, true);
-        panel.addView(title, new LinearLayout.LayoutParams(-1, dp(48)));
+        heading.addView(title, new LinearLayout.LayoutParams(0, -1, 1));
+        ImageButton close = iconButton(R.drawable.ic_browser_close, "閉じる", () -> dialog[0].dismiss());
+        heading.addView(close, new LinearLayout.LayoutParams(dp(48), dp(48)));
         BoundedScrollView scroll = new BoundedScrollView();
         panel.addView(scroll, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout items = sheetPanel();
         scroll.addView(items);
-        final Dialog[] dialog = new Dialog[1];
         addMenuItem(items, R.drawable.ic_browser_globe, "比較サイトを開く", null,
             () -> { dialog[0].dismiss(); runMenuAction(5); });
-        addMenuItem(items, R.drawable.ic_browser_shield, "ドメイン遮断を切替", null,
+        addMenuItem(items, R.drawable.ic_browser_shield, "ドメイン遮断を切替",
+            blockDomainsEnabled ? "ON" : "OFF",
             () -> { dialog[0].dismiss(); runMenuAction(6); });
-        addMenuItem(items, R.drawable.ic_browser_eye_off, "広告枠の非表示を切替", null,
+        addMenuItem(items, R.drawable.ic_browser_eye_off, "広告枠の非表示を切替",
+            cosmeticEnabled ? "ON" : "OFF",
             () -> { dialog[0].dismiss(); runMenuAction(7); });
         addMenuItem(items, R.drawable.ic_browser_shield, "サイト別の遮断例外", null,
             () -> { dialog[0].dismiss(); runMenuAction(8); });
-        addMenuItem(items, R.drawable.ic_browser_speed, "高速起動の実験", null,
+        addMenuItem(items, R.drawable.ic_browser_speed, "高速起動の実験",
+            isFastAttachEnabled() ? "ON" : "OFF",
             () -> { dialog[0].dismiss(); runMenuAction(9); });
         addMenuItem(items, R.drawable.ic_browser_download, "APK更新を確認", null,
             () -> { dialog[0].dismiss(); runMenuAction(10); });
@@ -4294,7 +4677,8 @@ public final class ChromiumTestActivity extends Activity {
     private void applyBrowserSettings(CefriumBrowser browser) {
         SharedPreferences settings = getSharedPreferences(TAB_PREFS, MODE_PRIVATE);
         browser.setPullToRefreshEnabled(settings.getBoolean("pull_to_refresh", DEFAULT_PULL_TO_REFRESH));
-        browser.setBackgroundColor(CANVAS);
+        boolean forceDark = settings.getBoolean("force_dark", false);
+        browser.setBackgroundColor(forceDark ? CANVAS : Color.WHITE);
         // Default forbids autoplay without user activation.
         browser.setMediaPlaybackRequiresUserGesture(!settings.getBoolean("auto_play", false));
         // Chromium's media session can hold/request Android audio focus,
@@ -4335,12 +4719,17 @@ public final class ChromiumTestActivity extends Activity {
         SharedPreferences preferences = getSharedPreferences(TAB_PREFS, MODE_PRIVATE);
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(10), dp(9), dp(10), dp(9));
+        row.setPadding(dp(10), dp(10), dp(10), dp(10));
         LinearLayout.LayoutParams rowSpace = new LinearLayout.LayoutParams(-1, -2);
-        rowSpace.bottomMargin = dp(5);
-        row.setBackground(rounded(ELEVATED, 13, Color.TRANSPARENT));
+        rowSpace.bottomMargin = dp(8);
+        row.setBackground(new RippleDrawable(ColorStateList.valueOf(0x1DFFFFFF),
+            rounded(ELEVATED, 14, Color.TRANSPARENT), null));
         int optionIcon;
         switch (key) {
+            case "address_bar_bottom": optionIcon = R.drawable.ic_browser_layers; break;
+            case "show_speed_dials": optionIcon = R.drawable.ic_browser_home; break;
+            case "restore_last_tab": optionIcon = R.drawable.ic_browser_history; break;
+            case "focus_new_tab": optionIcon = R.drawable.ic_browser_search; break;
             case "pull_to_refresh": optionIcon = R.drawable.ic_browser_refresh; break;
             case "force_dark": optionIcon = R.drawable.ic_browser_moon; break;
             case "auto_play": optionIcon = R.drawable.ic_browser_play; break;
@@ -4348,11 +4737,12 @@ public final class ChromiumTestActivity extends Activity {
             case "block_domains": optionIcon = R.drawable.ic_browser_shield; break;
             case "cosmetic_elements": optionIcon = R.drawable.ic_browser_eye_off; break;
             case "external_audio_priority": optionIcon = R.drawable.ic_browser_play; break;
+            case "stop_media_on_leave": optionIcon = R.drawable.ic_browser_eye_off; break;
             default: optionIcon = R.drawable.ic_browser_settings; break;
         }
-        row.addView(iconView(optionIcon, ACCENT), new LinearLayout.LayoutParams(dp(41), dp(41)));
+        row.addView(iconView(optionIcon, ACCENT), new LinearLayout.LayoutParams(dp(40), dp(40)));
         LinearLayout body = sheetPanel();
-        body.setPadding(dp(4), dp(1), dp(8), dp(1));
+        body.setPadding(dp(6), dp(1), dp(8), dp(1));
         TextView titleView = text(titleText, 14, PRIMARY, true);
         TextView description = text(hint, 12, SECONDARY, false);
         description.setMaxLines(3);
@@ -4363,7 +4753,7 @@ public final class ChromiumTestActivity extends Activity {
         Switch toggle = new Switch(this);
         toggle.setChecked(preferences.getBoolean(key, defaultValue));
         toggle.setMinWidth(dp(50));
-        row.addView(toggle, new LinearLayout.LayoutParams(-2, dp(50)));
+        row.addView(toggle, new LinearLayout.LayoutParams(-2, dp(48)));
         row.setOnClickListener(view -> toggle.setChecked(!toggle.isChecked()));
         toggle.setOnCheckedChangeListener((button, enabled) -> {
             preferences.edit().putBoolean(key, enabled).apply();
@@ -4379,7 +4769,10 @@ public final class ChromiumTestActivity extends Activity {
             for (CefriumBrowser browser : liveBrowsers.values()) {
                 if ("pull_to_refresh".equals(key)) browser.setPullToRefreshEnabled(enabled);
                 if ("auto_play".equals(key)) browser.setMediaPlaybackRequiresUserGesture(!enabled);
-                if ("force_dark".equals(key)) browser.setDarkMode(enabled);
+                if ("force_dark".equals(key)) {
+                    browser.setDarkMode(enabled);
+                    browser.setBackgroundColor(enabled ? CANVAS : Color.WHITE);
+                }
                 if ("external_audio_priority".equals(key)) {
                     browser.setMediaSessionEnabled(!enabled);
                     if (enabled) browser.setMediaPlaybackRequiresUserGesture(true);
@@ -4392,7 +4785,7 @@ public final class ChromiumTestActivity extends Activity {
                 }
             }
         });
-        row.setMinimumHeight(dp(70));
+        row.setMinimumHeight(dp(68));
         panel.addView(row, rowSpace);
     }
 
@@ -4405,101 +4798,46 @@ public final class ChromiumTestActivity extends Activity {
                                    String details, Runnable action) {
         LinearLayout item = new LinearLayout(this);
         item.setGravity(Gravity.CENTER_VERTICAL);
-        item.setPadding(dp(10), dp(7), dp(11), dp(7));
+        item.setPadding(dp(10), dp(10), dp(12), dp(10));
+        item.setMinimumHeight(dp(68));
         item.setBackground(new RippleDrawable(ColorStateList.valueOf(0x1DFFFFFF),
-            rounded(ELEVATED, 15, Color.TRANSPARENT), null));
-        item.addView(iconView(icon, ACCENT), new LinearLayout.LayoutParams(dp(43), dp(43)));
+            rounded(ELEVATED, 14, Color.TRANSPARENT), null));
+        item.addView(iconView(icon, ACCENT), new LinearLayout.LayoutParams(dp(40), dp(40)));
         LinearLayout labels = new LinearLayout(this);
         labels.setOrientation(LinearLayout.VERTICAL);
-        labels.setPadding(dp(6), 0, dp(3), 0);
+        labels.setPadding(dp(6), 0, dp(4), 0);
         labels.addView(text(title, 14, PRIMARY, true));
         if (details != null && !details.isEmpty()) {
             TextView hint = text(details, 12, SECONDARY, false);
-            hint.setMaxLines(2);
+            hint.setMaxLines(3);
             hint.setEllipsize(android.text.TextUtils.TruncateAt.END);
             labels.addView(hint);
         }
         item.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
         item.setContentDescription(title);
         item.setOnClickListener(v -> action.run());
-        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, dp(68));
-        layout.bottomMargin = dp(7);
+        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, -2);
+        layout.bottomMargin = dp(8);
         parent.addView(item, layout);
     }
 
-    private void showSettingsCategory(String category) {
-        final String[] categories = {"外観", "タブ", "プライバシー", "メディア", "詳細"};
-        LinearLayout page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        page.setBackgroundColor(CANVAS);
-        final Dialog[] dialog = new Dialog[1];
-
-        LinearLayout heading = new LinearLayout(this);
-        heading.setGravity(Gravity.CENTER_VERTICAL);
-        heading.setPadding(dp(12), dp(8), dp(12), dp(8));
-        page.addView(heading, new LinearLayout.LayoutParams(-1, dp(66)));
-        Button back = iconButton(R.drawable.ic_browser_back, "設定を閉じる", () ->
-            dialog[0].dismiss());
-        heading.addView(back, new LinearLayout.LayoutParams(dp(44), dp(46)));
-        TextView title = text("設定", 23, PRIMARY, true);
-        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, -1, 1);
-        titleLp.leftMargin = dp(8);
-        heading.addView(title, titleLp);
-        Button close = iconButton(R.drawable.ic_browser_close, "設定を閉じる", () ->
-            dialog[0].dismiss());
-        heading.addView(close, new LinearLayout.LayoutParams(dp(44), dp(46)));
-
-        HorizontalScrollView categoryScroll = new HorizontalScrollView(this);
-        categoryScroll.setHorizontalScrollBarEnabled(false);
-        categoryScroll.setFillViewport(false);
-        page.addView(categoryScroll, new LinearLayout.LayoutParams(-1, dp(65)));
-        LinearLayout tabs = new LinearLayout(this);
-        tabs.setGravity(Gravity.CENTER_VERTICAL);
-        tabs.setPadding(dp(14), dp(6), dp(14), dp(10));
-        categoryScroll.addView(tabs, new android.widget.HorizontalScrollView.LayoutParams(
-            -2, -1));
-        final View[] selectedChip = {null};
-        for (String name : categories) {
-            boolean selected = name.equals(category);
-            TextView chip = text(name, 13, selected ? CANVAS : SECONDARY, selected);
-            chip.setGravity(Gravity.CENTER);
-            chip.setPadding(dp(15), 0, dp(15), 0);
-            chip.setBackground(rounded(selected ? ACCENT : SURFACE, 19,
-                selected ? Color.TRANSPARENT : BORDER));
-            LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(-2, dp(38));
-            chipLp.rightMargin = dp(8);
-            tabs.addView(chip, chipLp);
-            if (selected) selectedChip[0] = chip;
-            chip.setContentDescription(name + "設定");
-            chip.setOnClickListener(v -> {
-                if (selected) return;
-                dialog[0].dismiss();
-                showSettingsCategory(name);
-            });
-        }
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        scroll.setVerticalScrollBarEnabled(false);
-        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(16), dp(8), dp(16), dp(32));
-        scroll.addView(content);
-        TextView categoryTitle = text(category, 19, PRIMARY, true);
-        categoryTitle.setPadding(dp(3), 0, 0, dp(12));
-        content.addView(categoryTitle, new LinearLayout.LayoutParams(-1, dp(52)));
+    private void populateSettingsCategory(LinearLayout content, String category, Dialog[] dialog) {
+        content.removeAllViews();
+        TextView categoryTitle = text(category, 18, PRIMARY, true);
+        categoryTitle.setPadding(dp(4), dp(4), 0, dp(10));
+        content.addView(categoryTitle, new LinearLayout.LayoutParams(-1, -2));
         switch (category) {
             case "外観":
                 addSettingsToggle(content, "アドレスバーを下に配置",
-                    "Chrome・Vivaldiのように上下を選択", "address_bar_bottom", true);
+                    "アドレスバーとツールバーを画面下部に表示", "address_bar_bottom", true);
                 addSettingsToggle(content, "ショートカットを表示",
-                    "ホームに編集可能なSpeed Dialを表示", "show_speed_dials", true);
+                    "ホーム画面によく使うサイトを表示", "show_speed_dials", true);
                 addSettingsToggle(content, "Webサイトのダークモード",
-                    "Chromiumのカラースキームを変更", "force_dark", false);
+                    "Webページのカラースキームを暗く表示", "force_dark", false);
                 addSettingsToggle(content, "下に引いて更新",
                     "ページ先頭で引き下ろすと再読み込み", "pull_to_refresh", DEFAULT_PULL_TO_REFRESH);
                 addSettingsAction(content, R.drawable.ic_browser_plus,
-                    "ホームのショートカットを追加", "長押しすると編集・削除できるよ", () -> {
+                    "ホームのショートカットを追加", "長押しで編集・削除できます", () -> {
                         dialog[0].dismiss();
                         editSpeedDial(null);
                     });
@@ -4508,7 +4846,7 @@ public final class ChromiumTestActivity extends Activity {
                 addSettingsToggle(content, "前回のタブを復元",
                     "起動時に最後に開いていたタブを表示", "restore_last_tab", DEFAULT_RESTORE_LAST_TAB);
                 addSettingsToggle(content, "タブのプレビューを保存",
-                    "通常タブだけ、アプリ専用領域に画像を保存", "save_previews", true);
+                    "通常タブのみアプリ専用領域に画像を保存", "save_previews", true);
                 addSettingsToggle(content, "新しいタブで検索欄を選択",
                     "新規タブを開くとキーボードを表示", "focus_new_tab", false);
                 addSettingsAction(content, R.drawable.ic_browser_tabs,
@@ -4528,8 +4866,8 @@ public final class ChromiumTestActivity extends Activity {
                         openCredentialSettings();
                     });
                 TextView caveat = text("Googleパスワードマネージャーとの完全な連携には、"
-                    + "ブラウザとしての承認も別途必要だよ。", 12, SECONDARY, false);
-                caveat.setPadding(dp(10), dp(10), dp(10), dp(10));
+                    + "ブラウザとしての承認も別途必要です。", 12, SECONDARY, false);
+                caveat.setPadding(dp(8), dp(8), dp(8), dp(8));
                 content.addView(caveat, new LinearLayout.LayoutParams(-1, -2));
                 break;
             case "メディア":
@@ -4538,7 +4876,7 @@ public final class ChromiumTestActivity extends Activity {
                 addSettingsToggle(content, "他アプリの音声を優先",
                     "他アプリの音楽が小さくなるのを抑制", "external_audio_priority", true);
                 addSettingsToggle(content, "画面を離れたらWebメディアを停止",
-                    "ページやアプリを切り替える際に再生を終了する", "stop_media_on_leave", false);
+                    "ページやアプリを切り替える際に再生を終了", "stop_media_on_leave", false);
                 addSettingsAction(content, R.drawable.ic_browser_play,
                     "Webメディアをすべて停止", "不要な再生・音声フォーカスを解放", () -> {
                         dialog[0].dismiss();
@@ -4567,19 +4905,97 @@ public final class ChromiumTestActivity extends Activity {
                         showInfo();
                     });
                 TextView version = text(installedVersionLabel(), 11, SECONDARY, false);
-                version.setPadding(dp(9), dp(20), dp(5), dp(10));
+                version.setPadding(dp(8), dp(16), dp(8), dp(8));
                 content.addView(version, new LinearLayout.LayoutParams(-1, -2));
                 break;
             default:
                 break;
         }
+    }
+
+    private void showSettingsCategory(String category) {
+        final String[] categories = {"外観", "タブ", "プライバシー", "メディア", "詳細"};
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(CANVAS);
+        final Dialog[] dialog = new Dialog[1];
+
+        LinearLayout heading = new LinearLayout(this);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        heading.setPadding(dp(8), dp(6), dp(12), dp(6));
+        page.addView(heading, new LinearLayout.LayoutParams(-1, dp(60)));
+        ImageButton backBtn = iconButton(R.drawable.ic_browser_back, "設定を閉じる", () ->
+            dialog[0].dismiss());
+        heading.addView(backBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        TextView title = text("設定", 20, PRIMARY, true);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, -1, 1);
+        titleLp.leftMargin = dp(6);
+        heading.addView(title, titleLp);
+
+        HorizontalScrollView categoryScroll = new HorizontalScrollView(this);
+        categoryScroll.setHorizontalScrollBarEnabled(false);
+        categoryScroll.setFillViewport(false);
+        page.addView(categoryScroll, new LinearLayout.LayoutParams(-1, dp(58)));
+        LinearLayout tabs = new LinearLayout(this);
+        tabs.setGravity(Gravity.CENTER_VERTICAL);
+        tabs.setPadding(dp(14), dp(4), dp(14), dp(6));
+        categoryScroll.addView(tabs, new android.widget.HorizontalScrollView.LayoutParams(
+            -2, -1));
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(false);
+        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(16), dp(4), dp(16), dp(28));
+        scroll.addView(content);
+
+        final TextView[] chipViews = new TextView[categories.length];
+        final String[] activeCategory = {category};
+        Runnable styleChips = () -> {
+            for (int i = 0; i < categories.length; i++) {
+                boolean selected = categories[i].equals(activeCategory[0]);
+                TextView chip = chipViews[i];
+                chip.setTextColor(selected ? CANVAS : SECONDARY);
+                chip.setTypeface(Typeface.DEFAULT, selected ? Typeface.BOLD : Typeface.NORMAL);
+                chip.setBackground(new RippleDrawable(ColorStateList.valueOf(0x25FFFFFF),
+                    rounded(selected ? ACCENT : SURFACE, 22,
+                        selected ? Color.TRANSPARENT : BORDER), null));
+            }
+        };
+        final View[] initialChip = {null};
+        for (int i = 0; i < categories.length; i++) {
+            final String name = categories[i];
+            TextView chip = text(name, 13, SECONDARY, false);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(dp(16), 0, dp(16), 0);
+            chip.setMinHeight(dp(44));
+            LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(-2, dp(44));
+            chipLp.rightMargin = dp(8);
+            tabs.addView(chip, chipLp);
+            chipViews[i] = chip;
+            if (name.equals(category)) initialChip[0] = chip;
+            chip.setContentDescription(name + "設定");
+            chip.setOnClickListener(v -> {
+                if (name.equals(activeCategory[0])) return;
+                activeCategory[0] = name;
+                styleChips.run();
+                populateSettingsCategory(content, name, dialog);
+                scroll.scrollTo(0, 0);
+                categoryScroll.smoothScrollTo(Math.max(0, chip.getLeft() - dp(16)), 0);
+            });
+        }
+        styleChips.run();
+        populateSettingsCategory(content, category, dialog);
+
         dialog[0] = fullScreenTabsDialog(page);
         // Horizontal categories must keep the currently selected tab visible.
         // Without this, Media/Advanced looked unselected on narrow phones.
-        if (selectedChip[0] != null) {
+        if (initialChip[0] != null) {
             categoryScroll.post(() -> {
                 if (dialog[0] != null && dialog[0].isShowing()) {
-                    categoryScroll.smoothScrollTo(Math.max(0, selectedChip[0].getLeft()
+                    categoryScroll.smoothScrollTo(Math.max(0, initialChip[0].getLeft()
                         - dp(16)), 0);
                 }
             });
@@ -4609,28 +5025,28 @@ public final class ChromiumTestActivity extends Activity {
                 Log.w(TAG, "Could not release WebContents media session", error);
             }
         }
-        Toast.makeText(this, stopped + "件のWebメディアを停止したよ", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, stopped + "件のWebメディアを停止しました", Toast.LENGTH_SHORT).show();
     }
 
     private void showAudioFocusDiagnostic() {
         new AlertDialog.Builder(this)
             .setTitle("音声が小さくなる原因を調べる")
-            .setMessage("『自動再生OFF』は音声フォーカス取得の禁止ではないよ。"
-                + "\n\nまず、この画面に表示されているAPKのbuild番号を確認。"
-                + "\n\n音楽を再生した状態で、PCからUSBデバッグを使い："
+            .setMessage("「自動再生OFF」は音声フォーカス取得の禁止ではありません。"
+                + "\n\nまず、詳細設定に表示されているAPKのbuild番号を確認してください。"
+                + "\n\n音楽を再生した状態で、PCからUSBデバッグを使い次を実行します："
                 + "\n\n① Velocityを開く前\nadb shell dumpsys audio"
                 + "\n\n② Velocityを開いて音が小さくなった直後\nadb shell dumpsys audio"
-                + "\n\n『Audio Focus stack entries』のpackage名・clientId・gainTypeを比較してね。"
-                + "\n\nAndroidの制限で、このアプリ自身が別アプリのフォーカス履歴を読めるわけではない。"
-                + "\n\nパスワードや個人情報を伏せて共有してね。")
-            .setPositiveButton("了解", null).show();
+                + "\n\n「Audio Focus stack entries」のpackage名・clientId・gainTypeを比較してください。"
+                + "\n\nAndroidの制限により、このアプリ自身が他アプリのフォーカス履歴を読むことはできません。"
+                + "\n\n共有の際はパスワードや個人情報を伏せてください。")
+            .setPositiveButton("閉じる", null).show();
     }
 
     private void openCredentialSettings() {
         try {
             startActivity(new Intent("android.settings.CREDENTIAL_PROVIDER"));
         } catch (RuntimeException error) {
-            Toast.makeText(this, "端末の『パスワードと自動入力』を確認してね",
+            Toast.makeText(this, "端末の「パスワードと自動入力」設定を確認してください",
                 Toast.LENGTH_LONG).show();
         }
     }
