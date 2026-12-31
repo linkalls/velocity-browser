@@ -259,7 +259,7 @@ final class CefriumDownloadController {
         File directory = privateMode ? privateStagingDirectory : stagingDirectory;
         if (!directory.isDirectory() && !directory.mkdirs()) {
             callback.cancel();
-            toast("ファイルの保存領域を準備できなかった");
+            toast("ファイルの保存領域を準備できませんでした");
             return;
         }
         // CEF sees only an app-private, unique path. User-facing name is assigned by MediaStore.
@@ -278,8 +278,8 @@ final class CefriumDownloadController {
         AlertDialog.Builder builder = new AlertDialog.Builder(activity)
             .setTitle("ファイルを保存")
             .setMessage(safe + (privateMode
-                ? "\n\n非公開タブで保存したファイルも端末のダウンロードに残るよ。"
-                : "\n\n完了後、端末の「ダウンロード」に表示するよ。"))
+                ? "\n\n非公開タブで保存したファイルも端末のダウンロードに残ります。"
+                : "\n\n完了後、端末の「ダウンロード」に保存されます。"))
             .setPositiveButton("ダウンロード", (dialog, which) ->
                 accept(job, callback, decided, false))
             .setNegativeButton("キャンセル", (dialog, which) -> {
@@ -296,10 +296,11 @@ final class CefriumDownloadController {
             idle(browser);
         });
         if (!activity.isFinishing() && !activity.isDestroyed()) {
+            if (privateMode && confirm.getWindow() != null) {
+                confirm.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            }
             confirm.show();
-            if (privateMode) confirm.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        }
-        else {
+        } else {
             if (decided.compareAndSet(false, true)) callback.cancel();
             job.state = State.CANCELED;
             idle(browser);
@@ -445,7 +446,7 @@ final class CefriumDownloadController {
             job.saved = result;
             job.state = result != null ? State.COMPLETE
                     : job.privateMode ? State.FAILED : State.READY_TO_SAVE;
-            toast(result == null ? "ダウンロードの保存に失敗した" : job.name + " を保存したよ");
+            toast(result == null ? "ダウンロードの保存に失敗しました" : job.name + " を保存しました");
             CefriumBrowser completedBrowser = job.browser;
             idle(completedBrowser);
             job.browser = null;
@@ -471,6 +472,30 @@ final class CefriumDownloadController {
         repaint();
     }
 
+    private TextView styledActionButton(String label, boolean primary, Runnable click) {
+        float density = activity.getResources().getDisplayMetrics().density;
+        int minH = (int) (44 * density + .5f);
+        int padH = (int) (10 * density + .5f);
+        TextView btn = new TextView(activity);
+        btn.setText(label);
+        btn.setTextSize(13);
+        btn.setTypeface(null, android.graphics.Typeface.BOLD);
+        btn.setTextColor(primary ? Color.rgb(22, 23, 28) : Color.rgb(245, 246, 249));
+        btn.setGravity(Gravity.CENTER);
+        btn.setSingleLine(true);
+        btn.setMinHeight(minH);
+        btn.setPadding(padH, 0, padH, 0);
+        btn.setFocusable(true);
+        btn.setClickable(true);
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(primary ? Color.rgb(126, 169, 244) : Color.rgb(58, 62, 72));
+        bg.setCornerRadius(12 * density);
+        btn.setBackground(new android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(primary ? 0x33000000 : 0x26FFFFFF), bg, null));
+        btn.setOnClickListener(v -> click.run());
+        return btn;
+    }
+
     void show(boolean privateMode) {
         if (disposed) return;
         if (listDialog != null) listDialog.dismiss();
@@ -488,8 +513,10 @@ final class CefriumDownloadController {
             listDialog = null;
             listContent = null;
         });
+        if (privateMode && listDialog.getWindow() != null) {
+            listDialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        }
         listDialog.show();
-        if (privateMode) listDialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         renderList();
     }
 
@@ -517,6 +544,7 @@ final class CefriumDownloadController {
         float density = activity.getResources().getDisplayMetrics().density;
         int dp8 = (int) (8 * density + .5f);
         int dp12 = (int) (12 * density + .5f);
+        int dp44 = (int) (44 * density + .5f);
 
         List<Job> visibleJobs = new ArrayList<>();
         List<DownloadHistory.Entry> persisted = shownPrivate ? java.util.Collections.emptyList() : history.read();
@@ -540,7 +568,7 @@ final class CefriumDownloadController {
             card.setPadding(dp12, dp12, dp12, dp12);
             android.graphics.drawable.GradientDrawable cardBg = new android.graphics.drawable.GradientDrawable();
             cardBg.setColor(Color.rgb(43, 46, 54));
-            cardBg.setCornerRadius(12 * density);
+            cardBg.setCornerRadius(14 * density);
             card.setBackground(cardBg);
 
             LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(-1, -2);
@@ -586,7 +614,7 @@ final class CefriumDownloadController {
             detail.setText(statusText + " · " + sizeText + (percent >= 0 ? " (" + percent + "%)" : ""));
             detail.setTextSize(12);
             detail.setTextColor(Color.rgb(170, 178, 195));
-            detail.setPadding(0, dp8 / 2, 0, dp8 / 2);
+            detail.setPadding(0, dp8 / 2, 0, dp8);
             card.addView(detail);
 
             if (job.state == State.DOWNLOADING) {
@@ -599,9 +627,7 @@ final class CefriumDownloadController {
                 LinearLayout actions = new LinearLayout(activity);
                 actions.setOrientation(LinearLayout.HORIZONTAL);
                 boolean wasPaused = job.paused;
-                Button togglePause = new Button(activity);
-                togglePause.setText(wasPaused ? "再開" : "一時停止");
-                togglePause.setOnClickListener(v -> {
+                TextView togglePause = styledActionButton(wasPaused ? "再開" : "一時停止", true, () -> {
                     if (disposed || job.state != State.DOWNLOADING
                             || job.paused != wasPaused) return;
                     if (job.recovered != null) {
@@ -612,24 +638,22 @@ final class CefriumDownloadController {
                         else job.browser.pauseDownload(job.id);
                     }
                 });
-                actions.addView(togglePause, new LinearLayout.LayoutParams(0, -2, 1));
-                Button cancel = new Button(activity);
-                cancel.setText("キャンセル");
-                cancel.setOnClickListener(v -> {
+                actions.addView(togglePause, new LinearLayout.LayoutParams(0, dp44, 1));
+                TextView cancel = styledActionButton("キャンセル", false, () -> {
                     if (!disposed && job.state == State.DOWNLOADING) {
                         if (job.recovered != null) job.recovered.cancel();
                         else if (job.browser != null) job.browser.cancelDownload(job.id);
                     }
                 });
-                actions.addView(cancel, new LinearLayout.LayoutParams(0, -2, 1));
+                LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(0, dp44, 1);
+                cancelLp.leftMargin = dp8;
+                actions.addView(cancel, cancelLp);
                 LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(-1, -2);
-                btnLp.topMargin = dp8 / 2;
+                btnLp.topMargin = dp8;
                 card.addView(actions, btnLp);
             } else if (job.state == State.RECOVERABLE || job.state == State.READY_TO_SAVE) {
                 boolean resume = job.state == State.RECOVERABLE;
-                Button continueButton = new Button(activity);
-                continueButton.setText(resume ? "再開" : "端末に保存");
-                continueButton.setOnClickListener(v -> {
+                TextView continueButton = styledActionButton(resume ? "再開" : "端末に保存", true, () -> {
                     if (disposed) return;
                     if (resume && job.state == State.RECOVERABLE && job.recovered != null) {
                         if (activeCount() >= MAX_ACTIVE) {
@@ -643,27 +667,23 @@ final class CefriumDownloadController {
                         repaint();
                     }
                 });
-                card.addView(continueButton, new LinearLayout.LayoutParams(-1, -2));
+                card.addView(continueButton, new LinearLayout.LayoutParams(-1, dp44));
             } else if (job.saved != null && job.state == State.COMPLETE) {
                 LinearLayout actions = new LinearLayout(activity);
                 actions.setOrientation(LinearLayout.HORIZONTAL);
 
-                Button open = new Button(activity);
-                open.setText("開く");
-                open.setOnClickListener(v -> withReadableFile(job, () -> openSaved(job)));
-                actions.addView(open, new LinearLayout.LayoutParams(0, -2, 1));
+                TextView open = styledActionButton("開く", true,
+                    () -> withReadableFile(job, () -> openSaved(job)));
+                actions.addView(open, new LinearLayout.LayoutParams(0, dp44, 1));
 
-                Button share = new Button(activity);
-                share.setText("共有");
-                share.setOnClickListener(v -> withReadableFile(job, () -> shareSaved(job)));
-                LinearLayout.LayoutParams shareLp = new LinearLayout.LayoutParams(0, -2, 1);
+                TextView share = styledActionButton("共有", false,
+                    () -> withReadableFile(job, () -> shareSaved(job)));
+                LinearLayout.LayoutParams shareLp = new LinearLayout.LayoutParams(0, dp44, 1);
                 shareLp.leftMargin = dp8;
                 actions.addView(share, shareLp);
 
-                Button delete = new Button(activity);
-                delete.setText("削除");
-                delete.setOnClickListener(v -> deleteSaved(job));
-                LinearLayout.LayoutParams delLp = new LinearLayout.LayoutParams(0, -2, 1);
+                TextView delete = styledActionButton("削除", false, () -> deleteSaved(job));
+                LinearLayout.LayoutParams delLp = new LinearLayout.LayoutParams(0, dp44, 1);
                 delLp.leftMargin = dp8;
                 actions.addView(delete, delLp);
 
@@ -674,10 +694,11 @@ final class CefriumDownloadController {
         }
         if (count == 0) {
             TextView empty = new TextView(activity);
-            empty.setText("保存したファイルはまだないよ");
-            empty.setTextColor(Color.LTGRAY);
+            empty.setText("保存したファイルはまだありません");
+            empty.setTextColor(Color.rgb(170, 175, 185));
+            empty.setTextSize(14);
             empty.setGravity(Gravity.CENTER);
-            empty.setPadding(0, dp12 * 4, 0, dp12 * 4);
+            empty.setPadding(0, dp12 * 3, 0, dp12 * 3);
             listContent.addView(empty);
         }
     }
@@ -703,7 +724,7 @@ final class CefriumDownloadController {
                 if (canOpen) {
                     action.run();
                 } else {
-                    toast("保存ファイルを開けなかった");
+                    toast("保存ファイルを開けませんでした");
                     if (notFound && !job.privateMode) offerForgetMissing(uri);
                 }
             });
@@ -730,7 +751,7 @@ final class CefriumDownloadController {
             share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             activity.startActivity(Intent.createChooser(share, "ファイルを共有"));
         } catch (Exception err) {
-            toast("共有できるアプリが見つからなかった");
+            toast("共有できるアプリが見つかりませんでした");
         }
     }
 
@@ -738,7 +759,7 @@ final class CefriumDownloadController {
         if (job.saved == null) return;
         new AlertDialog.Builder(activity)
             .setTitle("ファイルを削除")
-            .setMessage(job.name + " を端末から削除する？")
+            .setMessage(job.name + " を端末から削除しますか？")
             .setPositiveButton("削除", (d, w) -> {
                 try {
                     int deleted = activity.getContentResolver().delete(job.saved, null, null);
@@ -747,13 +768,13 @@ final class CefriumDownloadController {
                         Uri removed = job.saved;
                         jobs.removeIf(candidate -> removed.equals(candidate.saved));
                         job.saved = null;
-                        toast("削除したよ");
+                        toast("削除しました");
                         renderList();
                     } else {
-                        toast("ファイルが見つからないか削除できなかった");
+                        toast("ファイルが見つからないか削除できませんでした");
                     }
                 } catch (Exception err) {
-                    toast("削除に失敗した");
+                    toast("削除に失敗しました");
                 }
             })
             .setNegativeButton("キャンセル", null)
@@ -780,7 +801,7 @@ final class CefriumDownloadController {
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             activity.startActivity(intent);
         } catch (RuntimeException noViewer) {
-            toast("このファイルを開けるアプリが見つからなかった");
+            toast("このファイルを開けるアプリが見つかりませんでした");
         }
     }
 
